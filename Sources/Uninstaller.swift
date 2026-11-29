@@ -54,10 +54,16 @@ final class AppUninstaller {
 
         let searchLocations: [(String, URL, Bool)] = [
             ("~/Library/Application Support", userLib.appendingPathComponent("Application Support"), false),
+            ("~/Library/Application Scripts", userLib.appendingPathComponent("Application Scripts"), false),
             ("~/Library/Containers", userLib.appendingPathComponent("Containers"), false),
             ("~/Library/Group Containers", userLib.appendingPathComponent("Group Containers"), false),
             ("~/Library/Caches", userLib.appendingPathComponent("Caches"), false),
+            ("~/Library/HTTPStorages", userLib.appendingPathComponent("HTTPStorages"), false),
+            ("~/Library/WebKit", userLib.appendingPathComponent("WebKit"), false),
+            ("~/Library/Logs", userLib.appendingPathComponent("Logs"), false),
+            ("~/Library/Cookies", userLib.appendingPathComponent("Cookies"), false),
             ("~/Library/Preferences", userLib.appendingPathComponent("Preferences"), false),
+            ("~/Library/Preferences/ByHost", userLib.appendingPathComponent("Preferences/ByHost"), false),
             ("~/Library/Saved State", userLib.appendingPathComponent("Saved Application State"), false),
             ("~/Library/LaunchAgents", userLib.appendingPathComponent("LaunchAgents"), false),
             ("/Library/Application Support", sysLib.appendingPathComponent("Application Support"), true),
@@ -141,6 +147,65 @@ final class AppUninstaller {
 
     static func shellEscape(_ path: String) -> String {
         "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    /// Unregisters the app from Launch Services (so Finder stops associating file
+    /// types and icons with it) and removes any pinned icon from the macOS Dock.
+    static func cleanupSystemIntegration(appName: String, bundleId: String, appPaths: [String]) {
+        let lsregister = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+        if fm.fileExists(atPath: lsregister) {
+            for path in Set(appPaths) where !path.isEmpty {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: lsregister)
+                p.arguments = ["-u", path]
+                p.standardOutput = FileHandle.nullDevice
+                p.standardError = FileHandle.nullDevice
+                try? p.run()
+                p.waitUntilExit()
+            }
+        }
+
+        removeFromDock(appName: appName, bundleId: bundleId, appPaths: appPaths)
+    }
+
+    private static func removeFromDock(appName: String, bundleId: String, appPaths: [String]) {
+        let dockDomain = "com.apple.dock" as CFString
+        let key = "persistent-apps" as CFString
+        guard let existing = CFPreferencesCopyAppValue(key, dockDomain) as? [[String: Any]] else { return }
+
+        let lowerBundle = bundleId.lowercased()
+        let appSuffix = "/\(appName.lowercased()).app"
+        let lowerPaths = Set(appPaths.map { $0.lowercased() })
+
+        let filtered = existing.filter { item in
+            guard let tileData = item["tile-data"] as? [String: Any] else { return true }
+            if !lowerBundle.isEmpty,
+               let tileBundle = (tileData["bundle-identifier"] as? String)?.lowercased(),
+               tileBundle == lowerBundle {
+                return false
+            }
+            if let fileData = tileData["file-data"] as? [String: Any],
+               let rawURL = fileData["_CFURLString"] as? String {
+                let decoded = (URL(string: rawURL)?.path ?? rawURL).lowercased()
+                let trimmed = decoded.hasSuffix("/") ? String(decoded.dropLast()) : decoded
+                if lowerPaths.contains(trimmed) || trimmed.hasSuffix(appSuffix) {
+                    return false
+                }
+            }
+            return true
+        }
+
+        guard filtered.count != existing.count else { return }
+        CFPreferencesSetAppValue(key, filtered as CFPropertyList, dockDomain)
+        CFPreferencesAppSynchronize(dockDomain)
+
+        let killDock = Process()
+        killDock.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
+        killDock.arguments = ["Dock"]
+        killDock.standardOutput = FileHandle.nullDevice
+        killDock.standardError = FileHandle.nullDevice
+        try? killDock.run()
+        killDock.waitUntilExit()
     }
 
     static func scanOrphans(installedApps: [InstalledApp]) -> [OrphanFolder] {

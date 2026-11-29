@@ -280,13 +280,20 @@ final class SweeperViewModel: ObservableObject {
         let userURLs = prompt.relatedFiles.filter { !$0.isSystemWide }.map { $0.url }
         let systemURLs = prompt.relatedFiles.filter { $0.isSystemWide }.map { $0.url }
 
-        let userResult = FileScanner.moveToTrash(urls: userURLs)
+        let userResult = FileScanner.trashUserLeftovers(urls: userURLs)
         var totalFreed = userResult.freed
         HistoryManager.shared.add(title: "Leftovers of \(prompt.appName)", bytes: userResult.freed, items: userResult.moved)
         if !systemURLs.isEmpty {
             let sysResult = AppUninstaller.removeSystemWideItems(urls: systemURLs)
             totalFreed += sysResult.freed
         }
+        let trashApp = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".Trash/\(prompt.appName).app").path
+        AppUninstaller.cleanupSystemIntegration(
+            appName: prompt.appName,
+            bundleId: "",
+            appPaths: ["/Applications/\(prompt.appName).app", trashApp]
+        )
         statusMessage = "SmartDelete cleaned \(formatBytes(totalFreed)) of leftovers for \(prompt.appName)."
         refreshPermissionsAndTrash()
     }
@@ -719,7 +726,7 @@ func toggleSelectAllSafe() {
             let systemURLs = selectedFiles.filter { $0.isSystemWide }.map { $0.url }
 
             let (totalFreed, allErrors) = await Task.detached(priority: .userInitiated) { () -> (Int64, [String]) in
-                let userResult = FileScanner.moveToTrash(urls: userURLs)
+                let userResult = FileScanner.trashUserLeftovers(urls: userURLs)
                 HistoryManager.shared.add(title: "Uninstalled \(app.name)", bytes: userResult.freed, items: userResult.moved)
                 var freed = userResult.freed
                 var errors = userResult.errors
@@ -728,6 +735,9 @@ func toggleSelectAllSafe() {
                     freed += sysResult.freed
                     if let err = sysResult.error { errors.append(err) }
                 }
+                let trashedAppPath = userResult.moved.first(where: { $0.original == app.appURL.path })?.trashed
+                let appPaths = [app.appURL.path] + (trashedAppPath.map { [$0] } ?? [])
+                AppUninstaller.cleanupSystemIntegration(appName: app.name, bundleId: app.bundleId, appPaths: appPaths)
                 return (freed, errors)
             }.value
 

@@ -287,6 +287,18 @@ final class FileScanner {
         return (freed, errors, moved)
     }
 
+    /// Trashes a mix of regular files/folders and `~/Library/Containers/<id>` entries,
+    /// routing container folders through `moveContainersToTrash` so macOS doesn't reject them.
+    static func trashUserLeftovers(urls: [URL]) -> (freed: Int64, errors: [String], moved: [TrashedItem]) {
+        let containerMarker = "/Library/Containers/"
+        let containers = urls.filter { $0.path.contains(containerMarker) }
+        let regular = urls.filter { !$0.path.contains(containerMarker) }
+
+        let r1 = moveToTrash(urls: regular)
+        let r2 = moveContainersToTrash(urls: containers)
+        return (r1.freed + r2.freed, r1.errors + r2.errors, r1.moved + r2.moved)
+    }
+
     /// Orphaned app containers (~/Library/Containers/<id>) can't be moved to the Trash as a
     /// whole: macOS answers "Operation not permitted" even with Full Disk Access. Their
     /// contents can be moved though, so try the folder first and otherwise trash what is

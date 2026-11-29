@@ -61,13 +61,12 @@ struct DuplicatesView: View {
                                             .background(Color.green.opacity(0.2))
                                             .foregroundColor(.green)
                                             .cornerRadius(4)
-                                    } else {
-                                        Button("Trash Copy", role: .destructive) {
-                                            trashFile(fileURL, in: group.id)
-                                        }
-                                        .buttonStyle(.bordered)
-                                        .controlSize(.small)
                                     }
+                                    Button(idx == 0 ? "Trash Original" : "Trash Copy", role: .destructive) {
+                                        trashFile(fileURL, in: group.id)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
                                 }
                             }
                         }
