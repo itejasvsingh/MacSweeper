@@ -175,6 +175,30 @@ final class FileScanner {
                 safety: .safe,
                 explanation: "Diagnostic and crash logs from apps. Completely safe to clear.",
                 paths: [lib.appendingPathComponent("Logs")]
+            ),
+            CleanupTarget(
+                name: "Chrome AI & Model Caches",
+                category: .aiAndVMs,
+                safety: .safe,
+                explanation: "Downloadable Chrome on-device AI models, speech/caption packs, and extension component caches. Chrome recreates them if needed without affecting profiles or logins.",
+                paths: [
+                    lib.appendingPathComponent("Application Support/Google/Chrome/OptGuideOnDeviceModel"),
+                    lib.appendingPathComponent("Application Support/Google/Chrome/OptGuideOnDeviceClassifierModel"),
+                    lib.appendingPathComponent("Application Support/Google/Chrome/SODALanguagePacks"),
+                    lib.appendingPathComponent("Application Support/Google/Chrome/screen_ai"),
+                    lib.appendingPathComponent("Application Support/Google/Chrome/component_crx_cache")
+                ]
+            ),
+            CleanupTarget(
+                name: "VS Code Caches",
+                category: .developer,
+                safety: .safe,
+                explanation: "Cached extension .vsix archives, compiled cache data, and general VS Code cache files. Safe to clear; keeps your settings and installed extensions.",
+                paths: [
+                    lib.appendingPathComponent("Application Support/Code/CachedExtensionVSIXs"),
+                    lib.appendingPathComponent("Application Support/Code/CachedData"),
+                    lib.appendingPathComponent("Application Support/Code/Cache")
+                ]
             )
         ]
     }
