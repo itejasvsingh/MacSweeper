@@ -103,16 +103,19 @@ final class AppUninstaller {
         guard !urls.isEmpty else { return (0, nil) }
 
         let trashDir = fm.homeDirectoryForCurrentUser.appendingPathComponent(".Trash").path
+        let stamp = Int(Date().timeIntervalSince1970)
         var totalSize: Int64 = 0
         var shellCommands: [String] = []
         let prefix = preCommands.map { "\($0) >/dev/null 2>&1; " }.joined()
 
-        for url in urls {
+        for (idx, url) in urls.enumerated() {
             guard fm.fileExists(atPath: url.path) else { continue }
             totalSize += FileScanner.directorySize(at: url)
             let src = shellEscape(url.path)
-            let dest = shellEscape("\(trashDir)/\(url.lastPathComponent)")
-            shellCommands.append("mv -f \(src) \(dest)")
+            let base = url.lastPathComponent
+            let dest = shellEscape("\(trashDir)/\(base)")
+            let uniqueDest = shellEscape("\(trashDir)/\(base)-\(stamp)-\(idx)")
+            shellCommands.append("if [ -e \(dest) ]; then mv \(src) \(uniqueDest); else mv \(src) \(dest); fi")
         }
 
         guard !shellCommands.isEmpty else { return (0, nil) }
@@ -123,26 +126,12 @@ final class AppUninstaller {
             .replacingOccurrences(of: "\"", with: "\\\"")
 
         let script = "do shell script \"\(escapedForAS)\" with administrator privileges"
-        let process = Process()
-        let pipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        process.arguments = ["-e", script]
-        process.standardOutput = pipe
-        process.standardError = pipe
-
-        do {
-            try process.run()
-            process.waitUntilExit()
-            if process.terminationStatus == 0 {
-                return (totalSize, nil)
-            } else {
-                let errData = pipe.fileHandleForReading.readDataToEndOfFile()
-                let errText = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Admin authorization cancelled."
-                return (0, errText)
-            }
-        } catch {
-            return (0, error.localizedDescription)
+        let res = ProcessRunner.run("/usr/bin/osascript", args: ["-e", script])
+        if res.exitCode == 0 {
+            return (totalSize, nil)
         }
+        let errText = res.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (0, errText.isEmpty ? "Admin authorization cancelled." : errText)
     }
 
     static func shellEscape(_ path: String) -> String {
@@ -163,9 +152,26 @@ final class AppUninstaller {
                 try? p.run()
                 p.waitUntilExit()
             }
+            // Garbage-collect any remaining stale entries (e.g. unmounted DMGs or nested helpers).
+            let gc = Process()
+            gc.executableURL = URL(fileURLWithPath: lsregister)
+            gc.arguments = ["-gc"]
+            gc.standardOutput = FileHandle.nullDevice
+            gc.standardError = FileHandle.nullDevice
+            try? gc.run()
+            gc.waitUntilExit()
         }
 
         removeFromDock(appName: appName, bundleId: bundleId, appPaths: appPaths)
+
+        // Restart Finder so cached file-type icons (e.g. .mkv) refresh immediately.
+        let killFinder = Process()
+        killFinder.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
+        killFinder.arguments = ["Finder"]
+        killFinder.standardOutput = FileHandle.nullDevice
+        killFinder.standardError = FileHandle.nullDevice
+        try? killFinder.run()
+        killFinder.waitUntilExit()
     }
 
     private static func removeFromDock(appName: String, bundleId: String, appPaths: [String]) {

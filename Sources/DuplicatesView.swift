@@ -12,6 +12,7 @@ struct DuplicateGroup: Identifiable {
 struct DuplicatesView: View {
     @State private var groups: [DuplicateGroup] = []
     @State private var isScanning = false
+    @State private var isTrashing = false
     @State private var status = "Scans Downloads, Desktop, and Documents for identical files over 1 MB."
 
     var body: some View {
@@ -67,6 +68,7 @@ struct DuplicatesView: View {
                                     }
                                     .buttonStyle(.bordered)
                                     .controlSize(.small)
+                                    .disabled(isTrashing)
                                 }
                             }
                         }
@@ -78,20 +80,29 @@ struct DuplicatesView: View {
     }
 
     private func scanDuplicates() {
+        guard !isScanning else { return }
         isScanning = true
         status = "Scanning folders..."
         DispatchQueue.global(qos: .userInitiated).async {
             let fm = FileManager.default
             let home = fm.homeDirectoryForCurrentUser
             let roots = ["Downloads", "Desktop", "Documents"].map { home.appendingPathComponent($0) }
+            let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .totalFileAllocatedSizeKey, .fileResourceIdentifierKey]
             var bySize: [Int64: [URL]] = [:]
+            let seenResourceIDs = NSMutableSet()
 
             for root in roots {
-                guard let enumerator = fm.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey], options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { continue }
+                guard let enumerator = fm.enumerator(at: root, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { continue }
                 for case let url as URL in enumerator {
-                    guard let vals = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                    guard let vals = try? url.resourceValues(forKeys: Set(keys)),
+                          vals.isSymbolicLink != true,
                           vals.isRegularFile == true,
-                          let sz = vals.fileSize, sz > 1_048_576 else { continue }
+                          let sz = vals.totalFileAllocatedSize, sz > 1_048_576 else { continue }
+                    // Skip hardlinks pointing to the same inode (trashing one frees 0 bytes).
+                    if let resID = vals.fileResourceIdentifier {
+                        if seenResourceIDs.contains(resID) { continue }
+                        seenResourceIDs.add(resID)
+                    }
                     bySize[Int64(sz), default: []].append(url)
                 }
             }
@@ -128,30 +139,43 @@ struct DuplicatesView: View {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
         var hasher = SHA256()
-        while autoreleasepool(invoking: {
-            let data = handle.readData(ofLength: 65536)
-            if data.isEmpty { return false }
-            hasher.update(data: data)
-            return true
-        }) {}
+        do {
+            while try autoreleasepool(invoking: {
+                guard let data = try handle.read(upToCount: 65536), !data.isEmpty else { return false }
+                hasher.update(data: data)
+                return true
+            }) {}
+        } catch {
+            return nil
+        }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     private func trashFile(_ url: URL, in groupID: UUID) {
-        do {
-            let size = Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
-            if let item = try FileManager.default.trashItemRecording(at: url) {
-                HistoryManager.shared.add(title: "Trashed duplicate \(url.lastPathComponent)", bytes: size, items: [item])
-            }
-            status = "Moved \(url.lastPathComponent) to Trash."
-        } catch {
-            status = "Couldn't move \(url.lastPathComponent) to Trash: \(error.localizedDescription)"
-            return
-        }
-        if let idx = groups.firstIndex(where: { $0.id == groupID }) {
-            groups[idx].files.removeAll { $0 == url }
-            if groups[idx].files.count <= 1 {
-                groups.remove(at: idx)
+        guard !isTrashing else { return }
+        isTrashing = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let size = Int64((try? url.resourceValues(forKeys: [.totalFileAllocatedSizeKey, .fileSizeKey]))
+                .map { $0.totalFileAllocatedSize ?? $0.fileSize ?? 0 } ?? 0)
+            do {
+                if let item = try FileManager.default.trashItemRecording(at: url) {
+                    HistoryManager.shared.add(title: "Trashed duplicate \(url.lastPathComponent)", bytes: size, items: [item])
+                }
+                DispatchQueue.main.async {
+                    self.isTrashing = false
+                    self.status = "Moved \(url.lastPathComponent) to Trash."
+                    if let idx = self.groups.firstIndex(where: { $0.id == groupID }) {
+                        self.groups[idx].files.removeAll { $0 == url }
+                        if self.groups[idx].files.count <= 1 {
+                            self.groups.remove(at: idx)
+                        }
+                    }
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.isTrashing = false
+                    self.status = "Couldn't move \(url.lastPathComponent) to Trash: \(error.localizedDescription)"
+                }
             }
         }
     }

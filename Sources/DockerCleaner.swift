@@ -24,22 +24,8 @@ final class DockerCleaner {
         guard let bin = dockerBinaryPath() else {
             return (127, "Docker CLI not found.")
         }
-        let process = Process()
-        let pipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: bin)
-        process.arguments = args
-        process.standardOutput = pipe
-        process.standardError = pipe
-
-        do {
-            try process.run()
-            process.waitUntilExit()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            let text = String(data: data, encoding: .utf8) ?? ""
-            return (process.terminationStatus, text.trimmingCharacters(in: .whitespacesAndNewlines))
-        } catch {
-            return (1, error.localizedDescription)
-        }
+        let res = ProcessRunner.run(bin, args: args)
+        return (res.exitCode, res.output.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     static func checkStatus() -> DockerStatus {

@@ -13,6 +13,7 @@ struct SpaceLensView: View {
     @State private var currentURL = FileManager.default.homeDirectoryForCurrentUser
     @State private var items: [FolderSizeItem] = []
     @State private var isScanning = false
+    @State private var scanGeneration = 0
 
     private var maxBytes: Int64 {
         max(items.first?.bytes ?? 1, 1)
@@ -29,6 +30,7 @@ struct SpaceLensView: View {
                         Label("Back", systemImage: "chevron.left")
                     }
                     .buttonStyle(.bordered)
+                    .disabled(isScanning)
                 }
                 Text(currentURL.path)
                     .font(.caption.monospaced())
@@ -95,6 +97,8 @@ struct SpaceLensView: View {
     }
 
     private func scan(url: URL) {
+        scanGeneration += 1
+        let gen = scanGeneration
         isScanning = true
         DispatchQueue.global(qos: .userInitiated).async {
             let fm = FileManager.default
@@ -111,6 +115,7 @@ struct SpaceLensView: View {
             results.sort { $0.bytes > $1.bytes }
 
             DispatchQueue.main.async {
+                guard gen == self.scanGeneration, url == self.currentURL else { return }
                 self.items = results
                 self.isScanning = false
             }
@@ -118,16 +123,8 @@ struct SpaceLensView: View {
     }
 
     private func duSize(for url: URL) -> Int64 {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/du")
-        p.arguments = ["-sk", url.path]
-        let pipe = Pipe()
-        p.standardOutput = pipe
-        p.standardError = Pipe()
-        try? p.run()
-        p.waitUntilExit()
-        let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        if let kb = Int64(out.split(separator: "\t").first ?? "") {
+        let res = ProcessRunner.run("/usr/bin/du", args: ["-sk", url.path], mergeStderr: false)
+        if let kb = Int64(res.output.split(separator: "\t").first ?? "") {
             return kb * 1024
         }
         return 0

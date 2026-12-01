@@ -18,22 +18,8 @@ final class HomebrewManager {
 
     private static func runBrew(args: [String]) -> (exitCode: Int32, output: String) {
         guard let bin = brewPath else { return (127, "Homebrew not installed.") }
-        let process = Process()
-        let pipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: bin)
-        process.arguments = args
-        process.standardOutput = pipe
-        process.standardError = pipe
-
-        do {
-            try process.run()
-            process.waitUntilExit()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            let text = String(data: data, encoding: .utf8) ?? ""
-            return (process.terminationStatus, text.trimmingCharacters(in: .whitespacesAndNewlines))
-        } catch {
-            return (1, error.localizedDescription)
-        }
+        let res = ProcessRunner.run(bin, args: args)
+        return (res.exitCode, res.output.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     static func listPackages() -> [BrewPackage] {

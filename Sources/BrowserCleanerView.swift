@@ -12,6 +12,7 @@ struct BrowserCleanerView: View {
     @State private var items: [BrowserCacheItem] = []
     @State private var status = "Safely cleans browser caches without touching passwords, bookmarks, or logins."
     @State private var isScanning = false
+    @State private var isCleaning = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -22,9 +23,10 @@ struct BrowserCleanerView: View {
                 Spacer()
                 Button("Rescan") { scan() }
                     .buttonStyle(.bordered)
+                    .disabled(isScanning || isCleaning)
                 Button("Clean Selected") { cleanSelected() }
                     .buttonStyle(.borderedProminent)
-                    .disabled(items.filter { $0.isSelected && $0.bytes > 0 }.isEmpty)
+                    .disabled(isScanning || isCleaning || items.filter { $0.isSelected && $0.bytes > 0 }.isEmpty)
             }
 
             if isScanning {
@@ -60,12 +62,14 @@ struct BrowserCleanerView: View {
     }
 
     private func scan() {
+        guard !isScanning, !isCleaning else { return }
         isScanning = true
         DispatchQueue.global(qos: .userInitiated).async {
             let home = FileManager.default.homeDirectoryForCurrentUser
             let targets: [(String, String)] = [
                 ("Google Chrome Cache", "Library/Caches/Google/Chrome"),
-                ("Safari Cache", "Library/Caches/com.apple.Safari"),
+                ("Safari Cache", "Library/Containers/com.apple.Safari/Data/Library/Caches"),
+                ("Safari Cache (Legacy)", "Library/Caches/com.apple.Safari"),
                 ("Arc Browser Cache", "Library/Caches/company.thebrowser.Browser"),
                 ("Brave Browser Cache", "Library/Caches/BraveSoftware/Brave-Browser"),
                 ("Firefox Cache", "Library/Caches/Firefox"),
@@ -76,7 +80,7 @@ struct BrowserCleanerView: View {
             for (name, rel) in targets {
                 let url = home.appendingPathComponent(rel)
                 if FileManager.default.fileExists(atPath: url.path) {
-                    let bytes = folderSize(url)
+                    let bytes = FileScanner.directorySize(at: url)
                     if bytes > 0 {
                         found.append(BrowserCacheItem(name: name, path: url, bytes: bytes))
                     }
@@ -91,7 +95,10 @@ struct BrowserCleanerView: View {
     }
 
     private func cleanSelected() {
+        guard !isScanning, !isCleaning else { return }
         let selected = items.filter { $0.isSelected }.map { $0.path }
+        guard !selected.isEmpty else { return }
+        isCleaning = true
         status = "Moving browser caches to Trash..."
         DispatchQueue.global(qos: .userInitiated).async {
             let fm = FileManager.default
@@ -99,9 +106,11 @@ struct BrowserCleanerView: View {
             var skipped = 0
             var moved: [TrashedItem] = []
             for dir in selected {
-                let children = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+                if (try? dir.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true { continue }
+                let children = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isSymbolicLinkKey])) ?? []
                 for child in children {
-                    let size = folderSize(child)
+                    let isSymlink = (try? child.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true
+                    let size = isSymlink ? 0 : FileScanner.directorySize(at: child)
                     do {
                         if let item = try fm.trashItemRecording(at: child) { moved.append(item) }
                         freed += size
@@ -113,24 +122,12 @@ struct BrowserCleanerView: View {
             HistoryManager.shared.add(title: "Cleaned browser caches", bytes: freed, items: moved)
             DispatchQueue.main.async {
                 let freedText = ByteCountFormatter.string(fromByteCount: freed, countStyle: .file)
-                status = skipped == 0
+                self.status = skipped == 0
                     ? "Moved \(freedText) of browser cache to Trash."
                     : "Moved \(freedText) of browser cache to Trash. Skipped \(skipped) item(s) in use — quit the browser and try again."
-                scan()
+                self.isCleaning = false
+                self.scan()
             }
         }
-    }
-
-    private func folderSize(_ url: URL) -> Int64 {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/du")
-        p.arguments = ["-sk", url.path]
-        let pipe = Pipe()
-        p.standardOutput = pipe
-        p.standardError = Pipe()
-        try? p.run()
-        p.waitUntilExit()
-        let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        return (Int64(out.split(separator: "\t").first ?? "") ?? 0) * 1024
     }
 }

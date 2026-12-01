@@ -1,9 +1,35 @@
 import Foundation
 
+enum ProcessRunner {
+    /// Runs an executable and drains its output pipe *before* `waitUntilExit()` so
+    /// >64 KB stdout/stderr never deadlocks the child process.
+    static func run(_ executable: String, args: [String], mergeStderr: Bool = true) -> (exitCode: Int32, output: String) {
+        let process = Process()
+        let pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = args
+        process.standardOutput = pipe
+        process.standardError = mergeStderr ? pipe : FileHandle.nullDevice
+
+        do {
+            try process.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            let text = String(data: data, encoding: .utf8) ?? ""
+            return (process.terminationStatus, text)
+        } catch {
+            return (1, error.localizedDescription)
+        }
+    }
+}
+
 final class FileScanner {
     static let fm = FileManager.default
 
     static func directorySize(at url: URL) -> Int64 {
+        let linkVals = try? url.resourceValues(forKeys: [.isSymbolicLinkKey])
+        if linkVals?.isSymbolicLink == true { return 0 }
+
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { return 0 }
 
@@ -299,8 +325,9 @@ final class FileScanner {
         var moved: [TrashedItem] = []
 
         for url in urls {
-            guard fm.fileExists(atPath: url.path) else { continue }
-            let size = directorySize(at: url)
+            let isSymlink = (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true
+            guard isSymlink || fm.fileExists(atPath: url.path) else { continue }
+            let size = isSymlink ? 0 : directorySize(at: url)
             do {
                 if let item = try fm.trashItemRecording(at: url) { moved.append(item) }
                 freed += size

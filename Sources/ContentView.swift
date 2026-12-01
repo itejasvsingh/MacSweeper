@@ -86,6 +86,8 @@ final class SweeperViewModel: ObservableObject {
     @Published var dockerStatus = DockerStatus(installed: DockerCleaner.isInstalled, running: false, output: "Click 'Refresh Docker' to inspect Docker storage.")
     @Published var dockerLog = ""
     @Published var isScanning = false
+    @Published var isCleaning = false
+    @Published var isUninstalling = false
     @Published var isPruningDocker = false
     @Published var isThinningSnapshots = false
     @Published var isCheckingUpdates = false
@@ -280,22 +282,35 @@ final class SweeperViewModel: ObservableObject {
         let userURLs = prompt.relatedFiles.filter { !$0.isSystemWide }.map { $0.url }
         let systemURLs = prompt.relatedFiles.filter { $0.isSystemWide }.map { $0.url }
 
-        let userResult = FileScanner.trashUserLeftovers(urls: userURLs)
-        var totalFreed = userResult.freed
-        HistoryManager.shared.add(title: "Leftovers of \(prompt.appName)", bytes: userResult.freed, items: userResult.moved)
-        if !systemURLs.isEmpty {
-            let sysResult = AppUninstaller.removeSystemWideItems(urls: systemURLs)
-            totalFreed += sysResult.freed
+        statusMessage = "SmartDelete cleaning leftovers for \(prompt.appName)..."
+        Task.detached(priority: .userInitiated) {
+            let userResult = FileScanner.trashUserLeftovers(urls: userURLs)
+            var totalFreed = userResult.freed
+            var errors = userResult.errors
+            HistoryManager.shared.add(title: "Leftovers of \(prompt.appName)", bytes: userResult.freed, items: userResult.moved)
+            if !systemURLs.isEmpty {
+                let sysResult = AppUninstaller.removeSystemWideItems(urls: systemURLs)
+                totalFreed += sysResult.freed
+                if let err = sysResult.error { errors.append(err) }
+            }
+            let trashApp = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent(".Trash/\(prompt.appName).app").path
+            AppUninstaller.cleanupSystemIntegration(
+                appName: prompt.appName,
+                bundleId: "",
+                appPaths: ["/Applications/\(prompt.appName).app", trashApp]
+            )
+            let finalFreed = totalFreed
+            let finalErrors = errors
+            await MainActor.run {
+                if finalErrors.isEmpty {
+                    self.statusMessage = "SmartDelete cleaned \(formatBytes(finalFreed)) of leftovers for \(prompt.appName)."
+                } else {
+                    self.statusMessage = "SmartDelete cleaned \(formatBytes(finalFreed)) with notes: \(finalErrors.joined(separator: "; "))"
+                }
+                self.refreshPermissionsAndTrash()
+            }
         }
-        let trashApp = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".Trash/\(prompt.appName).app").path
-        AppUninstaller.cleanupSystemIntegration(
-            appName: prompt.appName,
-            bundleId: "",
-            appPaths: ["/Applications/\(prompt.appName).app", trashApp]
-        )
-        statusMessage = "SmartDelete cleaned \(formatBytes(totalFreed)) of leftovers for \(prompt.appName)."
-        refreshPermissionsAndTrash()
     }
 
     func refreshPermissionsAndTrash() {
@@ -309,27 +324,30 @@ final class SweeperViewModel: ObservableObject {
     }
 
     func cleanAllSafeTargets() {
-    let safeURLs = visibleTargets
-        .filter { $0.safety == .safe && !ignoredKeys.contains("target:\($0.name)") }
-        .flatMap { $0.paths }
-    guard !safeURLs.isEmpty else {
-        statusMessage = "No safe junk items found to clean."
-        return
-    }
+        guard !isScanning, !isCleaning else { return }
+        let safeURLs = visibleTargets
+            .filter { $0.safety == .safe && !ignoredKeys.contains("target:\($0.name)") }
+            .flatMap { $0.paths }
+        guard !safeURLs.isEmpty else {
+            statusMessage = "No safe junk items found to clean."
+            return
+        }
 
-    statusMessage = "Cleaning all safe items..."
-    Task.detached(priority: .userInitiated) {
-        let result = FileScanner.cleanTargetContents(urls: safeURLs)
-        HistoryManager.shared.add(title: "Cleaned all Safe items", bytes: result.freed, items: result.moved)
-        let freedText = ByteCountFormatter.string(fromByteCount: result.freed, countStyle: .file)
-        await MainActor.run {
-            self.statusMessage = result.errors.isEmpty
-                ? "Cleaned \(freedText) of safe junk. Click Empty Trash to reclaim disk space."
-                : "Cleaned \(freedText) of safe junk (\(result.errors.joined(separator: "; ")))."
-            self.runFullScan()
+        isCleaning = true
+        statusMessage = "Cleaning all safe items..."
+        Task.detached(priority: .userInitiated) {
+            let result = FileScanner.cleanTargetContents(urls: safeURLs)
+            HistoryManager.shared.add(title: "Cleaned all Safe items", bytes: result.freed, items: result.moved)
+            let freedText = ByteCountFormatter.string(fromByteCount: result.freed, countStyle: .file)
+            await MainActor.run {
+                self.isCleaning = false
+                self.statusMessage = result.errors.isEmpty
+                    ? "Cleaned \(freedText) of safe junk. Click Empty Trash to reclaim disk space."
+                    : "Cleaned \(freedText) of safe junk (\(result.errors.joined(separator: "; ")))."
+                self.runFullScan()
+            }
         }
     }
-}
 
 func toggleSelectAllSafe() {
         let shouldSelect = !allSafeSelected
@@ -391,10 +409,16 @@ func toggleSelectAllSafe() {
     }
 
     func removeStartupItem(_ item: StartupItem) {
-        let msg = StartupManager.removeItem(item)
-        statusMessage = msg
-        startupItems = StartupManager.scan()
-        refreshPermissionsAndTrash()
+        statusMessage = "Removing startup item \(item.name)..."
+        Task.detached(priority: .userInitiated) {
+            let msg = StartupManager.removeItem(item)
+            let scanned = StartupManager.scan()
+            await MainActor.run {
+                self.statusMessage = msg
+                self.startupItems = scanned
+                self.refreshPermissionsAndTrash()
+            }
+        }
     }
 
     func checkForUpdates(silentIfUpToDate: Bool = false) {
@@ -519,6 +543,7 @@ func toggleSelectAllSafe() {
     }
 
     func runFullScan() {
+        guard !isScanning else { return }
         isScanning = true
         statusMessage = "Scanning System Data, large files, startup items, Homebrew, and Applications..."
 
@@ -647,15 +672,18 @@ func toggleSelectAllSafe() {
     }
 
     func cleanSelectedTargets() {
+        guard !isScanning, !isCleaning else { return }
         let urls = visibleTargets.filter { $0.isSelected }.flatMap { $0.paths }
         guard !urls.isEmpty else { return }
 
+        isCleaning = true
         statusMessage = "Cleaning selected items..."
         Task.detached(priority: .userInitiated) {
             let result = FileScanner.cleanTargetContents(urls: urls)
             HistoryManager.shared.add(title: "Cleaned selected System Data", bytes: result.freed, items: result.moved)
             let freedText = ByteCountFormatter.string(fromByteCount: result.freed, countStyle: .file)
             await MainActor.run {
+                self.isCleaning = false
                 if result.errors.isEmpty {
                     self.statusMessage = "Cleaned \(freedText). Click Empty Trash to reclaim disk space."
                 } else {
@@ -667,30 +695,40 @@ func toggleSelectAllSafe() {
     }
 
     func cleanSelectedLargeFiles() {
+        guard !isScanning, !isCleaning else { return }
         let urls = visibleLargeFiles.filter { $0.isSelected }.map { $0.url }
         guard !urls.isEmpty else { return }
 
+        isCleaning = true
         statusMessage = "Moving large files to Trash..."
         Task.detached(priority: .userInitiated) {
             let result = FileScanner.moveToTrash(urls: urls)
             HistoryManager.shared.add(title: "Trashed \(result.moved.count) large file(s)", bytes: result.freed, items: result.moved)
             await MainActor.run {
-                self.statusMessage = "Moved \(formatBytes(result.freed)) of large files to Trash."
+                self.isCleaning = false
+                if result.errors.isEmpty {
+                    self.statusMessage = "Moved \(formatBytes(result.freed)) of large files to Trash."
+                } else {
+                    self.statusMessage = "Moved \(formatBytes(result.freed)) with notes: \(result.errors.joined(separator: "; "))"
+                }
                 self.runFullScan()
             }
         }
     }
 
     func cleanSelectedOrphans() {
+        guard !isScanning, !isCleaning else { return }
         let selected = visibleOrphans.filter { $0.isSelected }
         let urls = selected.map { $0.url }
         guard !urls.isEmpty else { return }
 
+        isCleaning = true
         statusMessage = "Moving orphaned leftovers to Trash..."
         Task.detached(priority: .userInitiated) {
             let result = FileScanner.moveContainersToTrash(urls: urls)
             HistoryManager.shared.add(title: "Trashed orphaned leftovers", bytes: result.freed, items: result.moved)
             await MainActor.run {
+                self.isCleaning = false
                 if result.errors.isEmpty {
                     self.statusMessage = "Moved \(formatBytes(result.freed)) of orphaned leftovers to Trash."
                 } else {
@@ -702,6 +740,8 @@ func toggleSelectAllSafe() {
     }
 
     func uninstallApp(_ app: InstalledApp) {
+        guard !isUninstalling else { return }
+        isUninstalling = true
         statusMessage = "Uninstalling \(app.name)..."
         let running = NSWorkspace.shared.runningApplications.filter {
             !app.bundleId.isEmpty && $0.bundleIdentifier == app.bundleId
@@ -717,6 +757,7 @@ func toggleSelectAllSafe() {
                 waited += 1
             }
             if running.contains(where: { !$0.isTerminated }) {
+                isUninstalling = false
                 statusMessage = "\(app.name) is still running (it may be waiting for you to save). Quit it, then try again."
                 return
             }
@@ -741,6 +782,7 @@ func toggleSelectAllSafe() {
                 return (freed, errors)
             }.value
 
+            isUninstalling = false
             if allErrors.isEmpty {
                 statusMessage = "Uninstalled \(app.name) — moved \(formatBytes(totalFreed)) to Trash."
             } else {
@@ -1157,7 +1199,7 @@ struct ContentView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
-                    .disabled(vm.safeReclaimableBytes == 0)
+                    .disabled(vm.safeReclaimableBytes == 0 || vm.isScanning || vm.isCleaning)
                 }
 
                     Button {
@@ -1170,7 +1212,7 @@ struct ContentView: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(vm.isScanning)
+                .disabled(vm.isScanning || vm.isCleaning || vm.isUninstalling)
             }
 
             DiskUsageBar(
@@ -1224,6 +1266,8 @@ struct ContentView: View {
                                 Button("Reveal") {
                                     if let first = target.paths.first(where: { FileManager.default.fileExists(atPath: $0.path) }) {
                                         NSWorkspace.shared.activateFileViewerSelecting([first])
+                                    } else {
+                                        vm.statusMessage = "None of \(target.name)'s folders exist on disk."
                                     }
                                 }
                                 .buttonStyle(.link)
@@ -1369,6 +1413,12 @@ struct ContentView: View {
             }
             .padding(.horizontal)
             .padding(.top, 12)
+
+            if !vm.hasScanned && vm.brewPackages.isEmpty {
+                Text("Click 'Scan Mac' to list installed Homebrew packages.")
+                    .foregroundColor(.secondary)
+                    .padding(.horizontal)
+            }
 
             if !vm.brewLog.isEmpty {
                 GroupBox("Homebrew Output") {
@@ -1585,6 +1635,7 @@ struct ContentView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(.red)
+                        .disabled(vm.isUninstalling || vm.isScanning)
                     }
 
                     if app.isRunning {
@@ -1700,18 +1751,21 @@ struct ContentView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.red)
+                .disabled(vm.isScanning || vm.isCleaning)
             } else if selectedTab == .largeFiles && vm.selectedLargeFileBytes > 0 {
                 Button("Move Files to Trash (\(formatBytes(vm.selectedLargeFileBytes)))") {
                     showCleanConfirm = true
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.red)
+                .disabled(vm.isScanning || vm.isCleaning)
             } else if selectedTab == .orphans && vm.selectedOrphanBytes > 0 {
                 Button("Move Leftovers to Trash (\(formatBytes(vm.selectedOrphanBytes)))") {
                     showCleanConfirm = true
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.red)
+                .disabled(vm.isScanning || vm.isCleaning)
             }
         }
         .padding(.horizontal)

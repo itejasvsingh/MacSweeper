@@ -12,12 +12,20 @@ final class ReminderManager {
     /// `completion` reports whether notifications were allowed (always true when disabling).
     static func setEnabled(_ enabled: Bool, completion: ((Bool) -> Void)? = nil) {
         UserDefaults.standard.set(enabled, forKey: key)
+        guard Bundle.main.bundleURL.path.hasSuffix(".app") else {
+            completion?(!enabled)
+            return
+        }
         let center = UNUserNotificationCenter.current()
         if enabled {
             center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
                 guard granted else {
                     UserDefaults.standard.set(false, forKey: key)
                     completion?(false)
+                    return
+                }
+                guard Self.isEnabled else {
+                    completion?(true)
                     return
                 }
                 completion?(true)

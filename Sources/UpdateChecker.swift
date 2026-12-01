@@ -52,8 +52,10 @@ final class UpdateChecker {
             }
 
             let latestVersion = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+            let latestCore = String(latestVersion.split(separator: "-", maxSplits: 1).first ?? Substring(latestVersion))
+            let currentCore = String(currentVersion.split(separator: "-", maxSplits: 1).first ?? Substring(currentVersion))
 
-            if latestVersion.compare(currentVersion, options: .numeric) == .orderedDescending {
+            if latestCore.compare(currentCore, options: .numeric) == .orderedDescending {
                 // Only offer one-click install when we can cryptographically verify the download.
                 if signingPublicKey != nil,
                    let zipURL = URL(string: "https://github.com/\(repo)/releases/download/\(tag)/MacSweeper.zip") {
@@ -94,6 +96,7 @@ final class UpdateChecker {
 
         // 1. Download the zip and its detached Ed25519 signature.
         let (tempZip, response) = try await URLSession.shared.download(from: url)
+        defer { try? FileManager.default.removeItem(at: tempZip) }
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw fail(1, "Failed to download update zip.")
         }
@@ -113,8 +116,22 @@ final class UpdateChecker {
 
         // 3. Extract and sanity-check the new bundle.
         let fm = FileManager.default
+        let targetApp = Bundle.main.bundleURL.path.hasSuffix(".app")
+            ? Bundle.main.bundleURL.path
+            : "/Applications/MacSweeper.app"
+        let parentDir = (targetApp as NSString).deletingLastPathComponent
+        if targetApp.contains("/AppTranslocation/") || !fm.isWritableFile(atPath: parentDir) {
+            throw fail(8, "Move MacSweeper.app into /Applications first to install automatic updates.")
+        }
+
         let workDir = fm.temporaryDirectory.appendingPathComponent("MacSweeperUpdate-\(UUID().uuidString)")
         try fm.createDirectory(at: workDir, withIntermediateDirectories: true)
+        var handedOffToLauncher = false
+        defer {
+            if !handedOffToLauncher {
+                try? fm.removeItem(at: workDir)
+            }
+        }
 
         guard try run("/usr/bin/ditto", ["-x", "-k", tempZip.path, workDir.path]) == 0 else {
             throw fail(5, "Could not extract the update.")
@@ -137,9 +154,6 @@ final class UpdateChecker {
         }
 
         // 4. Swap bundles with a backup, restoring the old app if the move fails.
-        let targetApp = Bundle.main.bundleURL.path.hasSuffix(".app")
-            ? Bundle.main.bundleURL.path
-            : "/Applications/MacSweeper.app"
         let backup = workDir.appendingPathComponent("MacSweeper-previous.app").path
 
         let target = shellQuote(targetApp)
@@ -163,6 +177,7 @@ final class UpdateChecker {
         launcher.executableURL = URL(fileURLWithPath: "/bin/sh")
         launcher.arguments = ["-c", script]
         try launcher.run()
+        handedOffToLauncher = true
 
         await MainActor.run {
             NSApp.terminate(nil)

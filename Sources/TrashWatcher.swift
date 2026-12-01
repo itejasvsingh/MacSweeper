@@ -14,6 +14,7 @@ final class TrashWatcher {
     private var fileDescriptor: Int32 = -1
     private var source: DispatchSourceFileSystemObject?
     private var knownTrashedApps: Set<String> = []
+    private let queue = DispatchQueue(label: "com.local.macsweeper.trashWatcher", qos: .utility)
     private let trashURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash")
     private let onAppTrashed: (SmartDeletePrompt) -> Void
 
@@ -23,38 +24,45 @@ final class TrashWatcher {
     }
 
     func start() {
-        stop()
-        knownTrashedApps = currentTrashedAppNames()
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.cancelActiveSource()
+            self.knownTrashedApps = self.currentTrashedAppNames()
 
-        let fd = open(trashURL.path, O_EVTONLY)
-        guard fd >= 0 else { return }
-        fileDescriptor = fd
+            let fd = open(self.trashURL.path, O_EVTONLY)
+            guard fd >= 0 else { return }
+            self.fileDescriptor = fd
 
-        let src = DispatchSource.makeFileSystemObjectSource(
-            fileDescriptor: fd,
-            eventMask: .write,
-            queue: DispatchQueue.global(qos: .utility)
-        )
-        src.setEventHandler { [weak self] in
-            self?.checkForNewlyTrashedApps()
-        }
-        src.setCancelHandler { [weak self] in
-            if let fd = self?.fileDescriptor, fd >= 0 {
-                close(fd)
-                self?.fileDescriptor = -1
+            let src = DispatchSource.makeFileSystemObjectSource(
+                fileDescriptor: fd,
+                eventMask: .write,
+                queue: self.queue
+            )
+            src.setEventHandler { [weak self] in
+                self?.checkForNewlyTrashedApps()
             }
+            src.setCancelHandler {
+                close(fd)
+            }
+            self.source = src
+            src.resume()
         }
-        source = src
-        src.resume()
     }
 
     func stop() {
+        queue.async { [weak self] in
+            self?.cancelActiveSource()
+        }
+    }
+
+    private func cancelActiveSource() {
         source?.cancel()
         source = nil
+        fileDescriptor = -1
     }
 
     deinit {
-        stop()
+        source?.cancel()
     }
 
     private func currentTrashedAppNames() -> Set<String> {

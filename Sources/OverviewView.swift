@@ -59,7 +59,7 @@ struct OverviewView: View {
                                 ? "Still using disk space until emptied"
                                 : "Trash is empty",
                             actionTitle: vm.trashSizeBytes > 0 ? "Empty Trash…" : nil,
-                            action: onEmptyTrash
+                            action: { if vm.trashSizeBytes > 0 { onEmptyTrash() } }
                         )
                         StatCard(
                             icon: "bolt.circle", tint: .yellow,

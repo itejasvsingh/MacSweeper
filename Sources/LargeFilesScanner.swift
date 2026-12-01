@@ -22,7 +22,7 @@ final class LargeFilesScanner {
             ("Documents", home.appendingPathComponent("Documents"))
         ]
 
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isPackageKey, .fileSizeKey, .contentModificationDateKey]
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isPackageKey, .isSymbolicLinkKey, .totalFileAllocatedSizeKey, .fileSizeKey, .contentModificationDateKey]
         let largeThreshold: Int64 = 100 * 1024 * 1024    // 100 MB
         let archiveThreshold: Int64 = 50 * 1024 * 1024   // 50 MB
         let installerThreshold: Int64 = 10 * 1024 * 1024 // 10 MB
@@ -38,9 +38,19 @@ final class LargeFilesScanner {
 
             for case let url as URL in enumerator {
                 guard let values = try? url.resourceValues(forKeys: keys),
-                      values.isRegularFile == true else { continue }
+                      values.isSymbolicLink != true else { continue }
 
-                let size = Int64(values.fileSize ?? 0)
+                let size: Int64
+                if values.isPackage == true {
+                    size = FileScanner.directorySize(at: url)
+                } else if values.isRegularFile == true {
+                    // Use allocated size so evicted iCloud Drive files (0 bytes on disk) aren't flagged.
+                    size = Int64(values.totalFileAllocatedSize ?? 0)
+                } else {
+                    continue
+                }
+                guard size > 0 else { continue }
+
                 let ext = url.pathExtension.lowercased()
                 let modified = values.contentModificationDate ?? Date()
 

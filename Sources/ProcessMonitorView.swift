@@ -12,6 +12,7 @@ struct ProcessMonitorView: View {
     @State private var processes: [RunningProcess] = []
     @State private var sortByMemory = true
     @State private var isLoading = false
+    @State private var refreshGeneration = 0
     @State private var pendingForceQuit: RunningProcess?
     @State private var status = ""
 
@@ -104,17 +105,13 @@ struct ProcessMonitorView: View {
     }
 
     private func refresh() {
+        refreshGeneration += 1
+        let gen = refreshGeneration
         isLoading = true
         let byMem = sortByMemory
         DispatchQueue.global(qos: .userInitiated).async {
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/bin/ps")
-            p.arguments = ["-axo", "pid=,pcpu=,rss=,comm=", byMem ? "-m" : "-r"]
-            let pipe = Pipe()
-            p.standardOutput = pipe
-            try? p.run()
-            p.waitUntilExit()
-            let output = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            let res = ProcessRunner.run("/bin/ps", args: ["-axo", "pid=,pcpu=,rss=,comm=", byMem ? "-m" : "-r"], mergeStderr: false)
+            let output = res.output
             let myPID = ProcessInfo.processInfo.processIdentifier
 
             var list: [RunningProcess] = []
@@ -132,6 +129,7 @@ struct ProcessMonitorView: View {
             }
 
             DispatchQueue.main.async {
+                guard gen == self.refreshGeneration else { return }
                 self.processes = list
                 self.isLoading = false
             }
