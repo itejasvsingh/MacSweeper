@@ -287,12 +287,14 @@ final class SweeperViewModel: ObservableObject {
             let userResult = FileScanner.trashUserLeftovers(urls: userURLs)
             var totalFreed = userResult.freed
             var errors = userResult.errors
-            HistoryManager.shared.add(title: "Leftovers of \(prompt.appName)", bytes: userResult.freed, items: userResult.moved)
+            var allMoved = userResult.moved
             if !systemURLs.isEmpty {
                 let sysResult = AppUninstaller.removeSystemWideItems(urls: systemURLs)
                 totalFreed += sysResult.freed
+                allMoved += sysResult.moved
                 if let err = sysResult.error { errors.append(err) }
             }
+            HistoryManager.shared.add(title: "Leftovers of \(prompt.appName)", bytes: totalFreed, items: allMoved)
             let trashApp = FileManager.default.homeDirectoryForCurrentUser
                 .appendingPathComponent(".Trash/\(prompt.appName).app").path
             AppUninstaller.cleanupSystemIntegration(
@@ -768,14 +770,16 @@ func toggleSelectAllSafe() {
 
             let (totalFreed, allErrors) = await Task.detached(priority: .userInitiated) { () -> (Int64, [String]) in
                 let userResult = FileScanner.trashUserLeftovers(urls: userURLs)
-                HistoryManager.shared.add(title: "Uninstalled \(app.name)", bytes: userResult.freed, items: userResult.moved)
                 var freed = userResult.freed
+                var moved = userResult.moved
                 var errors = userResult.errors
                 if !systemURLs.isEmpty {
                     let sysResult = AppUninstaller.removeSystemWideItems(urls: systemURLs)
                     freed += sysResult.freed
+                    moved += sysResult.moved
                     if let err = sysResult.error { errors.append(err) }
                 }
+                HistoryManager.shared.add(title: "Uninstalled \(app.name)", bytes: freed, items: moved)
                 let trashedAppPath = userResult.moved.first(where: { $0.original == app.appURL.path })?.trashed
                 let appPaths = [app.appURL.path] + (trashedAppPath.map { [$0] } ?? [])
                 AppUninstaller.cleanupSystemIntegration(appName: app.name, bundleId: app.bundleId, appPaths: appPaths)
@@ -1706,9 +1710,18 @@ struct ContentView: View {
                         ))
                         .labelsHidden()
 
-                        VStack(alignment: .leading) {
-                            Text(orphan.name).font(.headline)
-                            Text("Inside ~/Library/\(orphan.location) — no matching app found in /Applications")
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(orphan.name).font(.headline)
+                                Text("Review")
+                                    .font(.caption2.bold())
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(Color.orange.opacity(0.2))
+                                    .foregroundColor(.orange)
+                                    .cornerRadius(4)
+                            }
+                            Text("Inside ~/Library/\(orphan.location) — no matching app found on this Mac")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }

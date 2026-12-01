@@ -17,8 +17,12 @@ final class AppUninstaller {
         var apps: [InstalledApp] = []
 
         for dir in appDirs {
-            guard let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { continue }
-            for url in items where url.pathExtension == "app" {
+            guard let enumerator = fm.enumerator(
+                at: dir,
+                includingPropertiesForKeys: [.isPackageKey],
+                options: [.skipsHiddenFiles, .skipsPackageDescendants]
+            ) else { continue }
+            for case let url as URL in enumerator where url.pathExtension == "app" {
                 let bundle = Bundle(url: url)
                 let bundleId = bundle?.bundleIdentifier ?? ""
                 if bundleId.hasPrefix("com.apple.") { continue }
@@ -85,12 +89,18 @@ final class AppUninstaller {
                 let itemName = item.lastPathComponent.lowercased()
                 if itemName.hasPrefix("com.apple.") { continue }
 
-                let matchesBundle = !lowerBundle.isEmpty && itemName.contains(lowerBundle)
+                let matchesBundle = !lowerBundle.isEmpty && (
+                    itemName == lowerBundle
+                        || itemName.hasPrefix(lowerBundle + ".")
+                        || itemName.hasPrefix(lowerBundle + "-")
+                        || itemName == "group.\(lowerBundle)"
+                        || itemName.hasPrefix("group.\(lowerBundle).")
+                )
                 let matchesName = allowNameMatch && (itemName == lowerName || itemName == "\(lowerName).plist")
 
                 if matchesBundle || matchesName {
                     let size = FileScanner.directorySize(at: item)
-                    found.append(RelatedFile(url: item, location: label, size: size, isSelected: true, isSystemWide: isSystem))
+                    found.append(RelatedFile(url: item, location: label, size: size, isSelected: !isSystem, isSystemWide: isSystem))
                 }
             }
         }
@@ -99,13 +109,15 @@ final class AppUninstaller {
 
     /// `preCommands` run first (as root) and their failures are ignored — used to
     /// unload launchd jobs before their plists are moved.
-    static func removeSystemWideItems(urls: [URL], preCommands: [String] = []) -> (freed: Int64, error: String?) {
-        guard !urls.isEmpty else { return (0, nil) }
+    static func removeSystemWideItems(urls: [URL], preCommands: [String] = []) -> (freed: Int64, moved: [TrashedItem], error: String?) {
+        guard !urls.isEmpty else { return (0, [], nil) }
 
         let trashDir = fm.homeDirectoryForCurrentUser.appendingPathComponent(".Trash").path
         let stamp = Int(Date().timeIntervalSince1970)
+        let owner = shellEscape(NSUserName())
         var totalSize: Int64 = 0
         var shellCommands: [String] = []
+        var plannedMoves: [TrashedItem] = []
         let prefix = preCommands.map { "\($0) >/dev/null 2>&1; " }.joined()
 
         for (idx, url) in urls.enumerated() {
@@ -113,12 +125,17 @@ final class AppUninstaller {
             totalSize += FileScanner.directorySize(at: url)
             let src = shellEscape(url.path)
             let base = url.lastPathComponent
-            let dest = shellEscape("\(trashDir)/\(base)")
-            let uniqueDest = shellEscape("\(trashDir)/\(base)-\(stamp)-\(idx)")
-            shellCommands.append("if [ -e \(dest) ]; then mv \(src) \(uniqueDest); else mv \(src) \(dest); fi")
+            let plainPath = "\(trashDir)/\(base)"
+            let uniquePath = "\(trashDir)/\(base)-\(stamp)-\(idx)"
+            let useUnique = fm.fileExists(atPath: plainPath)
+                || plannedMoves.contains(where: { $0.trashed == plainPath })
+            let destPath = useUnique ? uniquePath : plainPath
+            let dest = shellEscape(destPath)
+            plannedMoves.append(TrashedItem(original: url.path, trashed: destPath))
+            shellCommands.append("mv \(src) \(dest) && chown -R \(owner) \(dest)")
         }
 
-        guard !shellCommands.isEmpty else { return (0, nil) }
+        guard !shellCommands.isEmpty else { return (0, [], nil) }
 
         let combined = prefix + shellCommands.joined(separator: " && ")
         let escapedForAS = combined
@@ -128,10 +145,10 @@ final class AppUninstaller {
         let script = "do shell script \"\(escapedForAS)\" with administrator privileges"
         let res = ProcessRunner.run("/usr/bin/osascript", args: ["-e", script])
         if res.exitCode == 0 {
-            return (totalSize, nil)
+            return (totalSize, plannedMoves, nil)
         }
         let errText = res.output.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (0, errText.isEmpty ? "Admin authorization cancelled." : errText)
+        return (0, [], errText.isEmpty ? "Admin authorization cancelled." : errText)
     }
 
     static func shellEscape(_ path: String) -> String {
@@ -215,8 +232,23 @@ final class AppUninstaller {
     }
 
     static func scanOrphans(installedApps: [InstalledApp]) -> [OrphanFolder] {
-        let installedBundles = Set(installedApps.map { $0.bundleId.lowercased() }.filter { !$0.isEmpty })
-        let installedNames = Set(installedApps.map { $0.name.lowercased() })
+        var installedBundles = Set(installedApps.map { $0.bundleId.lowercased() }.filter { !$0.isEmpty })
+        var installedNames = Set(installedApps.map { $0.name.lowercased() })
+
+        // Include apps on external drives or outside /Applications so live apps aren't flagged.
+        let spotlight = ProcessRunner.run("/usr/bin/mdfind", args: ["kMDItemContentType == 'com.apple.application-bundle'"], mergeStderr: false)
+        if spotlight.exitCode == 0 {
+            for line in spotlight.output.split(separator: "\n") {
+                let path = String(line).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !path.isEmpty, !path.contains("/.Trash/") else { continue }
+                let appURL = URL(fileURLWithPath: path)
+                installedNames.insert(appURL.deletingPathExtension().lastPathComponent.lowercased())
+                if let bid = Bundle(url: appURL)?.bundleIdentifier?.lowercased(), !bid.isEmpty {
+                    installedBundles.insert(bid)
+                }
+            }
+        }
+
         let containersDir = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Containers")
         let trashDir = fm.homeDirectoryForCurrentUser.appendingPathComponent(".Trash").path
 

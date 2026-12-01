@@ -2,10 +2,8 @@ name: Build and Release MacSweeper
 
 on:
   push:
-    branches: [ main ]
-    paths-ignore:
-      - 'README.md'
-      - 'install.sh'
+    tags:
+      - 'v*'
   workflow_dispatch:
 
 permissions:
@@ -13,7 +11,7 @@ permissions:
 
 concurrency:
   group: release-build
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build-and-release:
@@ -21,7 +19,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Set version
         run: echo "APP_VERSION=1.6.${{ github.run_number }}" >> $GITHUB_ENV
@@ -119,7 +117,7 @@ jobs:
           fi
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@79ade1b0108a09296cab4edce196ffe93c37fbdc # v3
         with:
           tag_name: v${{ env.APP_VERSION }}
           name: MacSweeper v${{ env.APP_VERSION }}

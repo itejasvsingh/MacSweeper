@@ -77,11 +77,13 @@ final class StartupManager {
             }
             let res = AppUninstaller.removeSystemWideItems(urls: [item.url], preCommands: pre)
             if let err = res.error { return err }
+            HistoryManager.shared.add(title: "Removed startup item \(item.name)", bytes: res.freed, items: res.moved)
             return "Stopped \(item.name) and moved it to Trash."
         } else {
             bootout(item)
             let res = FileScanner.moveToTrash(urls: [item.url])
             if !res.errors.isEmpty { return res.errors.joined(separator: "; ") }
+            HistoryManager.shared.add(title: "Removed startup item \(item.name)", bytes: res.freed, items: res.moved)
             return "Stopped \(item.name) and moved it to Trash."
         }
     }

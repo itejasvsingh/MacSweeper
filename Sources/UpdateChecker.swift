@@ -144,6 +144,15 @@ final class UpdateChecker {
         guard Bundle(url: newApp)?.bundleIdentifier == Bundle.main.bundleIdentifier else {
             throw fail(6, "The update's bundle identifier does not match this app.")
         }
+        // Prevent rollback attacks: verify the signed bundle's own CFBundleShortVersionString
+        // is actually newer than the running app, not just the unsigned GitHub release tag.
+        if let newVer = Bundle(url: newApp)?.infoDictionary?["CFBundleShortVersionString"] as? String {
+            let newCore = String(newVer.split(separator: "-", maxSplits: 1).first ?? Substring(newVer))
+            let curCore = String(Self.currentVersion.split(separator: "-", maxSplits: 1).first ?? Substring(Self.currentVersion))
+            if newCore.compare(curCore, options: .numeric) != .orderedDescending {
+                throw fail(9, "The downloaded update (v\(newVer)) is not newer than the current version (v\(Self.currentVersion)).")
+            }
+        }
         // Ad-hoc signed builds (--sign -) pass --verify but fail --strict,
         // which requires a paid Apple Developer certificate. The Ed25519
         // signature check above is the real tamper-proof security gate here.
@@ -162,7 +171,7 @@ final class UpdateChecker {
         i=0
         while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 30 ]; do sleep 0.5; i=$((i+1)); done
         if [ -e \(target) ]; then
-          mv \(target) \(shellQuote(backup)) || exit 1
+          mv \(target) \(shellQuote(backup)) || { open \(target); exit 1; }
         fi
         if mv \(shellQuote(newApp.path)) \(target); then
           open \(target)
