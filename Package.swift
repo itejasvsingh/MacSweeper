@@ -8,6 +8,11 @@ let package = Package(
         .executableTarget(
             name: "MacSweeper",
             path: "Sources"
+        ),
+        .testTarget(
+            name: "MacSweeperTests",
+            dependencies: ["MacSweeper"],
+            path: "Tests/MacSweeperTests"
         )
     ]
 )

@@ -4,6 +4,9 @@ import Foundation
 struct TrashedItem: Codable, Hashable {
     let original: String
     let trashed: String
+    /// Original owners of a system-wide item ("uid:gid" by path inside it), so Undo can put
+    /// them back. Must stay optional: older history files don't have it.
+    var owners: [String: String]?
 }
 
 /// One cleaning action (e.g. "Cleaned System Data"), so it can be undone later.
@@ -28,7 +31,26 @@ final class HistoryManager {
     private let maxRecords = 100
     private var cache: [CleanupRecord]?
 
-    private var fileURL: URL {
+    private var restoring: Set<UUID> = []
+    private let fileURL: URL
+    private let trash: URL
+    private let library: String
+    private let runAsAdmin: AdminMover.Runner
+
+    /// The defaults are the real locations; tests pass their own.
+    init(
+        fileURL: URL = defaultFileURL,
+        trash: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash"),
+        library: String = "/Library",
+        runAsAdmin: @escaping AdminMover.Runner = AdminMover.askForPassword
+    ) {
+        self.fileURL = fileURL
+        self.trash = trash
+        self.library = library
+        self.runAsAdmin = runAsAdmin
+    }
+
+    private static var defaultFileURL: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
         return base.appendingPathComponent("MacSweeper/history.json")
@@ -65,46 +87,66 @@ final class HistoryManager {
         notifyChanged()
     }
 
-    /// Moves a record's items back to where they came from.
+    /// Moves a record's items back to where they came from. System-wide items need an admin
+    /// password, so this doesn't hold `queue`: the prompt can stay open for minutes.
     func restore(_ recordID: UUID) -> (restored: Int, failed: [String]) {
-        let result: (Int, [String]) = queue.sync {
+        let items: [TrashedItem] = queue.sync {
+            guard !restoring.contains(recordID),
+                  let record = loadLocked().first(where: { $0.id == recordID }) else { return [] }
+            restoring.insert(recordID)
+            return record.items
+        }
+        guard !items.isEmpty else { return (0, []) }
+
+        let fm = FileManager.default
+        var restored = 0
+        var failed: [String] = []
+        var remaining: [TrashedItem] = []
+        var needAdmin: [TrashedItem] = []
+
+        for item in items {
+            let src = URL(fileURLWithPath: item.trashed)
+            let dst = URL(fileURLWithPath: item.original)
+            guard fm.fileExists(atPath: src.path) else { continue } // Trash was emptied
+            if fm.fileExists(atPath: dst.path) {
+                failed.append("\(dst.lastPathComponent): something already exists at the original location")
+                remaining.append(item)
+                continue
+            }
+            if AdminMover.isSystemItem(item.original, library: library) {
+                needAdmin.append(item)
+                continue
+            }
+            do {
+                try fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try fm.moveItem(at: src, to: dst)
+                restored += 1
+            } catch {
+                failed.append("\(dst.lastPathComponent): \(error.localizedDescription)")
+                remaining.append(item)
+            }
+        }
+
+        if !needAdmin.isEmpty {
+            let result = AdminMover.putBack(needAdmin, trash: trash, library: library, run: runAsAdmin)
+            restored += result.restored.count
+            let left = needAdmin.filter { !result.restored.contains($0) }
+            remaining += left
+            failed += left.map {
+                "\(URL(fileURLWithPath: $0.original).lastPathComponent): \(result.error ?? "macOS didn't allow it to be moved back")"
+            }
+        }
+
+        queue.sync {
+            restoring.remove(recordID)
             var all = loadLocked()
-            guard let idx = all.firstIndex(where: { $0.id == recordID }) else { return (0, []) }
-
-            let fm = FileManager.default
-            var restored = 0
-            var failed: [String] = []
-            var remaining: [TrashedItem] = []
-
-            for item in all[idx].items {
-                let src = URL(fileURLWithPath: item.trashed)
-                let dst = URL(fileURLWithPath: item.original)
-                guard fm.fileExists(atPath: src.path) else { continue } // Trash was emptied
-                if fm.fileExists(atPath: dst.path) {
-                    failed.append("\(dst.lastPathComponent): something already exists at the original location")
-                    remaining.append(item)
-                    continue
-                }
-                do {
-                    try fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try fm.moveItem(at: src, to: dst)
-                    restored += 1
-                } catch {
-                    failed.append("\(dst.lastPathComponent): \(error.localizedDescription)")
-                    remaining.append(item)
-                }
-            }
-
-            if remaining.isEmpty {
-                all.remove(at: idx)
-            } else {
-                all[idx].items = remaining
-            }
+            // The history may have been cleared while the password prompt was open.
+            guard let idx = all.firstIndex(where: { $0.id == recordID }) else { return }
+            if remaining.isEmpty { all.remove(at: idx) } else { all[idx].items = remaining }
             saveLocked(all)
-            return (restored, failed)
         }
         notifyChanged()
-        return result
+        return (restored, failed)
     }
 
     // MARK: - Private (call only on `queue`)

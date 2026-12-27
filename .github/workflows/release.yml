@@ -113,7 +113,8 @@ jobs:
           if [ -n "$UPDATE_SIGNING_KEY" ]; then
             swift scripts/sign-update.swift dist/MacSweeper.zip > dist/MacSweeper.zip.sig
           else
-            echo "::warning::UPDATE_SIGNING_KEY secret not set; release will not support in-app auto-install."
+            echo "::error::UPDATE_SIGNING_KEY secret not set. install.sh and in-app updates refuse unsigned releases."
+            exit 1
           fi
 
       - name: Publish GitHub Release

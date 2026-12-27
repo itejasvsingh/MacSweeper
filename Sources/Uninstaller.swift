@@ -9,10 +9,7 @@ final class AppUninstaller {
     ]
 
     static func scanInstalledApps() -> [InstalledApp] {
-        let appDirs = [
-            URL(fileURLWithPath: "/Applications"),
-            fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications")
-        ]
+        let appDirs = defaultAppDirs
         let runningIds = Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleIdentifier })
         var apps: [InstalledApp] = []
 
@@ -52,8 +49,10 @@ final class AppUninstaller {
         return MDItemCopyAttribute(item, kMDItemLastUsedDate) as? Date
     }
 
-    static func findRelatedFiles(appName: String, bundleId: String) -> [RelatedFile] {
-        let userLib = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library")
+    static func findRelatedFiles(
+        appName: String, bundleId: String, home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> [RelatedFile] {
+        let userLib = home.appendingPathComponent("Library")
         let sysLib = URL(fileURLWithPath: "/Library")
 
         let searchLocations: [(String, URL, Bool)] = [
@@ -107,52 +106,50 @@ final class AppUninstaller {
         return found.sorted { $0.size > $1.size }
     }
 
-    /// `preCommands` run first (as root) and their failures are ignored — used to
-    /// unload launchd jobs before their plists are moved.
-    static func removeSystemWideItems(urls: [URL], preCommands: [String] = []) -> (freed: Int64, moved: [TrashedItem], error: String?) {
-        guard !urls.isEmpty else { return (0, [], nil) }
-
-        let trashDir = fm.homeDirectoryForCurrentUser.appendingPathComponent(".Trash").path
-        let stamp = Int(Date().timeIntervalSince1970)
-        let owner = shellEscape(NSUserName())
-        var totalSize: Int64 = 0
-        var shellCommands: [String] = []
-        var plannedMoves: [TrashedItem] = []
-        let prefix = preCommands.map { "\($0) >/dev/null 2>&1; " }.joined()
-
-        for (idx, url) in urls.enumerated() {
-            guard fm.fileExists(atPath: url.path) else { continue }
-            totalSize += FileScanner.directorySize(at: url)
-            let src = shellEscape(url.path)
-            let base = url.lastPathComponent
-            let plainPath = "\(trashDir)/\(base)"
-            let uniquePath = "\(trashDir)/\(base)-\(stamp)-\(idx)"
-            let useUnique = fm.fileExists(atPath: plainPath)
-                || plannedMoves.contains(where: { $0.trashed == plainPath })
-            let destPath = useUnique ? uniquePath : plainPath
-            let dest = shellEscape(destPath)
-            plannedMoves.append(TrashedItem(original: url.path, trashed: destPath))
-            shellCommands.append("mv \(src) \(dest) && chown -R \(owner) \(dest)")
+    /// Another copy of an app that is still installed, ignoring copies in the Trash. Updaters
+    /// often trash the old version, and its data then still belongs to the new one.
+    static func installedCopy(
+        appName: String,
+        bundleId: String,
+        appDirs: [URL] = defaultAppDirs,
+        lookup: (String) -> [URL] = { NSWorkspace.shared.urlsForApplications(withBundleIdentifier: $0) }
+    ) -> URL? {
+        let id = bundleId.lowercased(), name = appName.lowercased()
+        if let match = installedApps(in: appDirs).first(where: { (!id.isEmpty && $0.bundleId == id) || $0.name == name }) {
+            return match.url
         }
-
-        guard !shellCommands.isEmpty else { return (0, [], nil) }
-
-        let combined = prefix + shellCommands.joined(separator: " && ")
-        let escapedForAS = combined
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
-
-        let script = "do shell script \"\(escapedForAS)\" with administrator privileges"
-        let res = ProcessRunner.run("/usr/bin/osascript", args: ["-e", script])
-        if res.exitCode == 0 {
-            return (totalSize, plannedMoves, nil)
+        guard !id.isEmpty else { return nil }
+        return lookup(bundleId).first {
+            !$0.pathComponents.contains(".Trash") && !$0.pathComponents.contains(".Trashes") && fm.fileExists(atPath: $0.path)
         }
-        let errText = res.output.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (0, [], errText.isEmpty ? "Admin authorization cancelled." : errText)
     }
 
-    static func shellEscape(_ path: String) -> String {
-        "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    static var defaultAppDirs: [URL] {
+        [URL(fileURLWithPath: "/Applications"), fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications")]
+    }
+
+    /// Names and bundle IDs are lowercased.
+    static func installedApps(in dirs: [URL]) -> [(url: URL, name: String, bundleId: String)] {
+        dirs.flatMap { dir -> [(url: URL, name: String, bundleId: String)] in
+            guard let items = fm.enumerator(at: dir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return [] }
+            return items.compactMap { $0 as? URL }.filter { $0.pathExtension == "app" }.map {
+                ($0, $0.deletingPathExtension().lastPathComponent.lowercased(), Bundle(url: $0)?.bundleIdentifier?.lowercased() ?? "")
+            }
+        }
+    }
+
+    /// Drops files that belong to a different installed app whose ID starts the same way,
+    /// such as com.example.app.beta when com.example.app was trashed.
+    static func excludingOtherApps(_ files: [RelatedFile], bundleId: String, appDirs: [URL] = defaultAppDirs) -> [RelatedFile] {
+        let id = bundleId.lowercased()
+        guard !id.isEmpty else { return files }
+        let others = installedApps(in: appDirs).map { $0.bundleId }.filter { $0.hasPrefix(id + ".") || $0.hasPrefix(id + "-") }
+        return files.filter { file in
+            let name = file.url.lastPathComponent.lowercased()
+            return !others.contains { other in
+                [other, "group." + other].contains { name == $0 || name.hasPrefix($0 + ".") || name.hasPrefix($0 + "-") }
+            }
+        }
     }
 
     /// Unregisters the app from Launch Services (so Finder stops associating file
