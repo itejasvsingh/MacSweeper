@@ -56,6 +56,11 @@ struct TabHelpInfo {
                 title: "What is RAM & CPU?",
                 message: "Shows the top apps and background processes using your Mac's memory or processor right now, with one-click Quit and Force Quit buttons."
             )
+        case "System Check":
+            return TabHelpInfo(
+                title: "What is System Check?",
+                message: "Checks that the macOS disk and power commands respond, whether Homebrew and Docker are installed (both optional), and that GitHub can be reached for updates. It only reads information and never changes anything on your Mac."
+            )
         case "Space Lens":
             return TabHelpInfo(
                 title: "What is Space Lens?",

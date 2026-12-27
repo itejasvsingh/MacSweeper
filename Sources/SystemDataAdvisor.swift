@@ -60,6 +60,7 @@ final class SystemDataAdvisor {
 
         let minSize: Int64 = 200 * 1024 * 1024 // 200 MB
         var results: [LargeSystemFolder] = []
+        let protected = CleaningGuard.protectedPaths()
 
         for (label, dir, defaultAdvice) in dirs {
             guard let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isSymbolicLinkKey]) else { continue }
@@ -69,12 +70,17 @@ final class SystemDataAdvisor {
                 if name.hasPrefix("com.apple.") || name == "Apple" { continue }
                 let size = FileScanner.directorySize(at: item)
                 if size >= minSize {
+                    let holdsProtected = protected.contains {
+                        CleaningGuard.contains(item, $0) && fm.fileExists(atPath: $0.path)
+                    }
                     results.append(LargeSystemFolder(
                         name: name,
                         url: item,
                         location: "~/Library/\(label)",
                         sizeBytes: size,
-                        advice: defaultAdvice
+                        advice: holdsProtected
+                            ? "Holds IDE edit history or Python environments that can't be rebuilt. Don't delete the whole folder."
+                            : defaultAdvice
                     ))
                 }
             }

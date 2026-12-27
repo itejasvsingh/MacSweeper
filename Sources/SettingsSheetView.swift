@@ -26,7 +26,7 @@ struct SettingsSheetView: View {
 
             Divider()
 
-            Toggle("Show Advanced Tools (RAM & CPU monitor, Space Lens)", isOn: $showAdvancedTools)
+            Toggle("Show Advanced Tools (RAM & CPU, Space Lens, System Check)", isOn: $showAdvancedTools)
             Toggle("SmartDelete (Offer to clean app leftovers when trashing an app)", isOn: Binding(
                 get: { smartDeleteEnabled },
                 set: { val in

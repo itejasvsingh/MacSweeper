@@ -62,8 +62,7 @@ final class FileScanner {
         return (total, avail)
     }
 
-    static func buildDefaultTargets() -> [CleanupTarget] {
-        let home = fm.homeDirectoryForCurrentUser
+    static func buildDefaultTargets(home: URL = fm.homeDirectoryForCurrentUser) -> [CleanupTarget] {
         let lib = home.appendingPathComponent("Library")
 
         return [
@@ -137,12 +136,18 @@ final class FileScanner {
                 ]
             ),
             CleanupTarget(
-                name: "Python Caches (pip, Conda)",
+                name: "Python Cache (pip)",
                 category: .developer,
                 safety: .safe,
-                explanation: "Downloaded wheels and Conda package archives. Existing virtual environments keep working.",
+                explanation: "Packages downloaded by pip. Existing virtual environments keep working.",
+                paths: [lib.appendingPathComponent("Caches/pip")]
+            ),
+            CleanupTarget(
+                name: "Conda Package Cache",
+                category: .developer,
+                safety: .review,
+                explanation: "Packages downloaded by Conda. Environments that link to this folder will break. Running 'conda clean --tarballs' in Terminal is the safer option.",
                 paths: [
-                    lib.appendingPathComponent("Caches/pip"),
                     home.appendingPathComponent("miniconda3/pkgs"),
                     home.appendingPathComponent("anaconda3/pkgs"),
                     home.appendingPathComponent("opt/anaconda3/pkgs")
@@ -192,14 +197,14 @@ final class FileScanner {
                 name: "User App Caches",
                 category: .system,
                 safety: .safe,
-                explanation: "Temporary files created by apps to load faster. macOS and apps rebuild what they need.",
+                explanation: "Temporary files created by apps to load faster. JetBrains and Android Studio folders and Poetry environments are skipped because they hold data that can't be rebuilt.",
                 paths: [lib.appendingPathComponent("Caches")]
             ),
             CleanupTarget(
                 name: "User App Logs",
                 category: .system,
                 safety: .safe,
-                explanation: "Diagnostic and crash logs from apps. Completely safe to clear.",
+                explanation: "Diagnostic and crash logs from apps. Safe to clear unless you're still investigating a crash.",
                 paths: [lib.appendingPathComponent("Logs")]
             ),
             CleanupTarget(
@@ -229,9 +234,10 @@ final class FileScanner {
         ]
     }
 
-    static func scanTargets() -> [CleanupTarget] {
-        let all = buildDefaultTargets()
-        let allPaths = all.flatMap { $0.paths }.map { $0.standardizedFileURL.path }
+    static func scanTargets(home: URL = fm.homeDirectoryForCurrentUser) -> [CleanupTarget] {
+        let all = buildDefaultTargets(home: home)
+        let allPaths = (all.flatMap { $0.paths } + CleaningGuard.protectedPaths(home: home))
+            .map { $0.standardizedFileURL.path }
         var sizeCache: [String: Int64] = [:]
         func cachedSize(_ path: String) -> Int64 {
             if let s = sizeCache[path] { return s }
@@ -249,7 +255,8 @@ final class FileScanner {
                 guard fm.fileExists(atPath: path) else { continue }
                 anyExists = true
                 // Don't count space twice: e.g. ~/Library/Caches contains Caches/Homebrew
-                // and Caches/pip, which are already reported as their own targets.
+                // and Caches/pip, which are already reported as their own targets. Protected
+                // folders are never cleaned, so they don't count either.
                 let nested = allPaths.filter { $0 != path && $0.hasPrefix(path + "/") && fm.fileExists(atPath: $0) }
                 let nestedBytes = nested.reduce(Int64(0)) { $0 + cachedSize($1) }
                 total += max(0, cachedSize(path) - nestedBytes)
@@ -263,8 +270,15 @@ final class FileScanner {
         return results.sorted { $0.sizeBytes > $1.sizeBytes }
     }
 
-    static func cleanTargetContents(urls: [URL]) -> (freed: Int64, errors: [String], moved: [TrashedItem]) {
+    /// Moves the contents of `urls` to the Trash, leaving `excluding` and
+    /// `CleaningGuard.protectedPaths` in place wherever they are nested.
+    static func cleanTargetContents(
+        urls: [URL],
+        excluding: [URL],
+        home: URL = fm.homeDirectoryForCurrentUser
+    ) -> (freed: Int64, errors: [String], moved: [TrashedItem]) {
         let fm = FileManager.default
+        let keep = excluding + CleaningGuard.protectedPaths(home: home)
         var freed: Int64 = 0
         var skipped = 0
         var moved: [TrashedItem] = []
@@ -287,32 +301,33 @@ final class FileScanner {
             return total
         }
 
+        func trash(_ url: URL) {
+            if keep.contains(where: { CleaningGuard.contains($0, url) }) { return }
+            // Something inside must stay, so go in and trash only what's around it.
+            if keep.contains(where: { CleaningGuard.contains(url, $0) && fm.fileExists(atPath: $0.path) }) {
+                trashContents(of: url)
+                return
+            }
+            let sz = sizeOf(url)
+            // Only ever move to Trash. If that fails, skip the item rather than
+            // deleting it permanently, so everything cleaned stays recoverable.
+            do {
+                if let item = try fm.trashItemRecording(at: url) { moved.append(item) }
+                freed += sz
+            } catch {
+                skipped += 1
+            }
+        }
+
+        func trashContents(of dir: URL) {
+            let children = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: [])) ?? []
+            children.forEach(trash)
+        }
+
         for url in urls {
             var isDir: ObjCBool = false
             guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { continue }
-
-            if isDir.boolValue {
-                let children = (try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil, options: [])) ?? []
-                for child in children {
-                    let sz = sizeOf(child)
-                    // Only ever move to Trash. If that fails, skip the item rather than
-                    // deleting it permanently, so everything cleaned stays recoverable.
-                    do {
-                        if let item = try fm.trashItemRecording(at: child) { moved.append(item) }
-                        freed += sz
-                    } catch {
-                        skipped += 1
-                    }
-                }
-            } else {
-                let sz = sizeOf(url)
-                do {
-                    if let item = try fm.trashItemRecording(at: url) { moved.append(item) }
-                    freed += sz
-                } catch {
-                    skipped += 1
-                }
-            }
+            if isDir.boolValue { trashContents(of: url) } else { trash(url) }
         }
 
         let errors = skipped > 0 ? ["Skipped \(skipped) item(s) that couldn't be moved to Trash (in use or protected by macOS)"] : []

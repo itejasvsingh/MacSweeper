@@ -38,6 +38,7 @@ enum SidebarTab: String, CaseIterable, Identifiable {
     case duplicates = "Duplicates"
     case spaceLens = "Space Lens"
     case processes = "RAM & CPU"
+    case systemCheck = "System Check"
     case history = "Cleaning History"
 
     var id: String { rawValue }
@@ -56,12 +57,13 @@ enum SidebarTab: String, CaseIterable, Identifiable {
         case .duplicates: return "doc.on.doc"
         case .spaceLens: return "chart.bar.doc.horizontal"
         case .processes: return "cpu"
+        case .systemCheck: return "checkmark.shield"
         }
     }
 
     /// Only shown when "Show Advanced Tools" is on in Settings.
     var isAdvanced: Bool {
-        self == .spaceLens || self == .processes
+        self == .spaceLens || self == .processes || self == .systemCheck
     }
 }
 
@@ -82,7 +84,9 @@ final class SweeperViewModel: ObservableObject {
     @Published var hasFullDiskAccess: Bool = SystemDataAdvisor.hasFullDiskAccess()
     @Published var trashSizeBytes: Int64 = 0
     @Published var appSearchText: String = ""
-    @Published var ignoredKeys: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "ignoredKeys") ?? [])
+    @Published var ignoredKeys: Set<String> = SweeperViewModel.migrateIgnoredKeys(
+        Set(UserDefaults.standard.stringArray(forKey: "ignoredKeys") ?? [])
+    )
     @Published var dockerStatus = DockerStatus(installed: DockerCleaner.isInstalled, running: false, output: "Click 'Refresh Docker' to inspect Docker storage.")
     @Published var dockerLog = ""
     @Published var isScanning = false
@@ -229,6 +233,13 @@ final class SweeperViewModel: ObservableObject {
         }
     }
 
+    /// "Python Caches (pip, Conda)" was split in two; keep both hidden if it was hidden.
+    nonisolated static func migrateIgnoredKeys(_ keys: Set<String>) -> Set<String> {
+        let old = "target:Python Caches (pip, Conda)"
+        guard keys.contains(old) else { return keys }
+        return keys.subtracting([old]).union(["target:Python Cache (pip)", "target:Conda Package Cache"])
+    }
+
     func ignoreItem(key: String, label: String) {
         ignoredKeys.insert(key)
         UserDefaults.standard.set(Array(ignoredKeys), forKey: "ignoredKeys")
@@ -327,9 +338,8 @@ final class SweeperViewModel: ObservableObject {
 
     func cleanAllSafeTargets() {
         guard !isScanning, !isCleaning else { return }
-        let safeURLs = visibleTargets
-            .filter { $0.safety == .safe && !ignoredKeys.contains("target:\($0.name)") }
-            .flatMap { $0.paths }
+        let chosen = safeTargets
+        let safeURLs = chosen.flatMap { $0.paths }
         guard !safeURLs.isEmpty else {
             statusMessage = "No safe junk items found to clean."
             return
@@ -338,7 +348,9 @@ final class SweeperViewModel: ObservableObject {
         isCleaning = true
         statusMessage = "Cleaning all safe items..."
         Task.detached(priority: .userInitiated) {
-            let result = FileScanner.cleanTargetContents(urls: safeURLs)
+            let result = FileScanner.cleanTargetContents(
+                urls: safeURLs, excluding: CleaningGuard.unchosenPaths(chosen: chosen)
+            )
             HistoryManager.shared.add(title: "Cleaned all Safe items", bytes: result.freed, items: result.moved)
             let freedText = ByteCountFormatter.string(fromByteCount: result.freed, countStyle: .file)
             await MainActor.run {
@@ -661,8 +673,16 @@ func toggleSelectAllSafe() {
         apps[appIdx].relatedFiles[fileIdx].isSelected.toggle()
     }
 
+    var safeTargets: [CleanupTarget] {
+        visibleTargets.filter { $0.safety == .safe }
+    }
+
+    var selectedTargets: [CleanupTarget] {
+        visibleTargets.filter { $0.isSelected }
+    }
+
     var selectedTargetBytes: Int64 {
-        visibleTargets.filter { $0.isSelected }.reduce(0) { $0 + $1.sizeBytes }
+        selectedTargets.reduce(0) { $0 + $1.sizeBytes }
     }
 
     var selectedLargeFileBytes: Int64 {
@@ -675,13 +695,16 @@ func toggleSelectAllSafe() {
 
     func cleanSelectedTargets() {
         guard !isScanning, !isCleaning else { return }
-        let urls = visibleTargets.filter { $0.isSelected }.flatMap { $0.paths }
+        let chosen = selectedTargets
+        let urls = chosen.flatMap { $0.paths }
         guard !urls.isEmpty else { return }
 
         isCleaning = true
         statusMessage = "Cleaning selected items..."
         Task.detached(priority: .userInitiated) {
-            let result = FileScanner.cleanTargetContents(urls: urls)
+            let result = FileScanner.cleanTargetContents(
+                urls: urls, excluding: CleaningGuard.unchosenPaths(chosen: chosen)
+            )
             HistoryManager.shared.add(title: "Cleaned selected System Data", bytes: result.freed, items: result.moved)
             let freedText = ByteCountFormatter.string(fromByteCount: result.freed, countStyle: .file)
             await MainActor.run {
@@ -866,6 +889,8 @@ struct ContentView: View {
     @State private var activeTabHelp: TabHelpInfo?
     @State private var showSelfUninstallConfirm = false
     @State private var showCleanAllSafeConfirm = false
+    /// Set when a clean confirmation opens, if apps using those folders are open.
+    @State private var runningAppsWarning: String?
 
     private static let dateFormatter: DateFormatter = {
         let df = DateFormatter()
@@ -1002,10 +1027,12 @@ struct ContentView: View {
                     SpaceLensView()
                 case .processes:
                     ProcessMonitorView()
+                case .systemCheck:
+                    SystemCheckView()
                 case .overview:
                     OverviewView(
                         vm: vm,
-                        onSmartClean: { showCleanAllSafeConfirm = true },
+                        onSmartClean: { confirmClean(vm.safeTargets, show: $showCleanAllSafeConfirm) },
                         onEmptyTrash: { showEmptyTrashConfirm = true },
                         onOpenTab: { selectedTab = $0 }
                     )
@@ -1093,7 +1120,7 @@ struct ContentView: View {
                 vm.cleanAllSafeTargets()
             }
         } message: {
-            Text("Moves the contents of every item marked Safe (\(formatBytes(vm.safeReclaimableBytes))) to your Trash. You can restore anything from the Trash until you empty it.")
+            Text("Moves the contents of every item marked Safe (\(formatBytes(vm.safeReclaimableBytes))) to your Trash. You can restore anything from the Trash until you empty it." + warningSuffix)
         }
         .alert("Move Selected Items to Trash?", isPresented: $showCleanConfirm) {
             Button("Cancel", role: .cancel) {}
@@ -1107,7 +1134,8 @@ struct ContentView: View {
                 }
             }
         } message: {
-            Text("Files will be moved to your macOS Trash so you can recover them if needed.")
+            Text("Files will be moved to your macOS Trash so you can recover them if needed."
+                 + (selectedTab == .systemData ? warningSuffix : ""))
         }
         .onChange(of: selectedTab) { newTab in
             let key = newTab.rawValue
@@ -1164,6 +1192,15 @@ struct ContentView: View {
         }
     }
 
+    private var warningSuffix: String {
+        runningAppsWarning.map { "\n\n" + $0 } ?? ""
+    }
+
+    private func confirmClean(_ targets: [CleanupTarget], show: Binding<Bool>) {
+        runningAppsWarning = CleaningGuard.warning(for: CleaningGuard.openApps(using: targets.flatMap { $0.paths }))
+        show.wrappedValue = true
+    }
+
     private var headerBar: some View {
         VStack(spacing: 12) {
             HStack {
@@ -1197,7 +1234,7 @@ struct ContentView: View {
 
                 if selectedTab == .systemData {
                     Button {
-                        showCleanAllSafeConfirm = true
+                        confirmClean(vm.safeTargets, show: $showCleanAllSafeConfirm)
                     } label: {
                         Label("Clean All Safe", systemImage: "sparkles")
                     }
@@ -1760,7 +1797,7 @@ struct ContentView: View {
             }
             if selectedTab == .systemData && vm.selectedTargetBytes > 0 {
                 Button("Move Selected to Trash (\(formatBytes(vm.selectedTargetBytes)))") {
-                    showCleanConfirm = true
+                    confirmClean(vm.selectedTargets, show: $showCleanConfirm)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.red)

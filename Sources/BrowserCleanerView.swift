@@ -13,6 +13,7 @@ struct BrowserCleanerView: View {
     @State private var status = "Safely cleans browser caches without touching passwords, bookmarks, or logins."
     @State private var isScanning = false
     @State private var isCleaning = false
+    @State private var openBrowsersWarning: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -24,7 +25,11 @@ struct BrowserCleanerView: View {
                 Button("Rescan") { scan() }
                     .buttonStyle(.bordered)
                     .disabled(isScanning || isCleaning)
-                Button("Clean Selected") { cleanSelected() }
+                Button("Clean Selected") {
+                    let paths = items.filter { $0.isSelected }.map { $0.path }
+                    openBrowsersWarning = CleaningGuard.warning(for: CleaningGuard.openApps(using: paths))
+                    if openBrowsersWarning == nil { cleanSelected() }
+                }
                     .buttonStyle(.borderedProminent)
                     .disabled(isScanning || isCleaning || items.filter { $0.isSelected && $0.bytes > 0 }.isEmpty)
             }
@@ -59,6 +64,15 @@ struct BrowserCleanerView: View {
         }
         .padding()
         .onAppear { scan() }
+        .alert("Browser Still Open", isPresented: Binding(
+            get: { openBrowsersWarning != nil },
+            set: { if !$0 { openBrowsersWarning = nil } }
+        )) {
+            Button("Cancel", role: .cancel) {}
+            Button("Clean Anyway", role: .destructive) { cleanSelected() }
+        } message: {
+            Text(openBrowsersWarning ?? "")
+        }
     }
 
     private func scan() {

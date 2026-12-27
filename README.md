@@ -68,7 +68,7 @@ MacSweeper will automatically download, verify the download's checksum, install 
 | **🚀 Startup Items Manager** | Lists background apps that launch when you turn on your Mac so you can remove ones slowing you down. |
 | **🌐 Browser Cleaner** | Clears Chrome, Safari, Arc, Brave, Firefox, and Edge caches without touching passwords, bookmarks, or logins. |
 | **📑 Duplicate Finder** | Finds identical files over 1 MB in Downloads, Desktop, and Documents, keeping the oldest copy as the original. |
-| **🔭 Space Lens & RAM/CPU** *(Advanced Tools)* | Drill into folders by size, and see or quit the apps using the most memory or CPU. Turn on in Settings. |
+| **🔭 Space Lens, RAM/CPU & System Check** *(Advanced Tools)* | Drill into folders by size, see or quit the apps using the most memory or CPU, and check that macOS disk and power commands and the update server respond. Turn on in Settings. |
 | **🐳 Docker & 🍺 Homebrew** | Automatically appears only if you have Docker or Homebrew installed, letting you prune unused images and caches in one click. |
 | **🔄 Automatic Updates** | Checks for new versions automatically and updates itself with one click (**Install & Relaunch**). |
 
