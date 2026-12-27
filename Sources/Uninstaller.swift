@@ -8,8 +8,10 @@ final class AppUninstaller {
         "google", "microsoft", "adobe", "apple", "mozilla", "jetbrains", "oracle", "meta", "zoom"
     ]
 
-    static func scanInstalledApps() -> [InstalledApp] {
-        let appDirs = defaultAppDirs
+    static func scanInstalledApps(
+        appDirs: [URL] = defaultAppDirs, home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> [InstalledApp] {
+        let installedIds = installedApps(in: appDirs).map { $0.bundleId }
         let runningIds = Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleIdentifier })
         var apps: [InstalledApp] = []
 
@@ -26,7 +28,10 @@ final class AppUninstaller {
 
                 let name = url.deletingPathExtension().lastPathComponent
                 let appSize = FileScanner.directorySize(at: url)
-                let related = findRelatedFiles(appName: name, bundleId: bundleId)
+                let related = excludingOtherApps(
+                    findRelatedFiles(appName: name, bundleId: bundleId, home: home),
+                    bundleId: bundleId, installedIds: installedIds
+                )
                 let isRunning = !bundleId.isEmpty && runningIds.contains(bundleId)
 
                 apps.append(InstalledApp(
@@ -139,11 +144,11 @@ final class AppUninstaller {
     }
 
     /// Drops files that belong to a different installed app whose ID starts the same way,
-    /// such as com.example.app.beta when com.example.app was trashed.
-    static func excludingOtherApps(_ files: [RelatedFile], bundleId: String, appDirs: [URL] = defaultAppDirs) -> [RelatedFile] {
+    /// such as com.example.app.beta when com.example.app is removed. `installedIds` are lowercased.
+    static func excludingOtherApps(_ files: [RelatedFile], bundleId: String, installedIds: [String]) -> [RelatedFile] {
         let id = bundleId.lowercased()
         guard !id.isEmpty else { return files }
-        let others = installedApps(in: appDirs).map { $0.bundleId }.filter { $0.hasPrefix(id + ".") || $0.hasPrefix(id + "-") }
+        let others = installedIds.filter { $0.hasPrefix(id + ".") || $0.hasPrefix(id + "-") }
         return files.filter { file in
             let name = file.url.lastPathComponent.lowercased()
             return !others.contains { other in

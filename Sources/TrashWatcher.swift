@@ -107,7 +107,7 @@ final class TrashWatcher {
         guard AppUninstaller.installedCopy(appName: appName, bundleId: bundleId, appDirs: appDirs) == nil else { return nil }
         let leftovers = AppUninstaller.excludingOtherApps(
             AppUninstaller.findRelatedFiles(appName: appName, bundleId: bundleId, home: home),
-            bundleId: bundleId, appDirs: appDirs
+            bundleId: bundleId, installedIds: AppUninstaller.installedApps(in: appDirs).map { $0.bundleId }
         )
         return leftovers.isEmpty ? nil : SmartDeletePrompt(appName: appName, bundleId: bundleId, relatedFiles: leftovers)
     }

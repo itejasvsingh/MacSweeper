@@ -215,6 +215,20 @@ final class SmartDeleteTests: SandboxedTestCase {
         XCTAssertEqual(Set(prompt()?.relatedFiles.map { $0.url.lastPathComponent } ?? []), [id, id + ".helper"])
     }
 
+    func testUninstallerLeavesOtherAppsWithLongerIDsAlone() throws {
+        try write("home/Library/Application Support/\(id).beta/user.db")
+        try write("home/Library/Preferences/\(id).beta.plist")
+        try write("home/Library/Preferences/\(id).plist")
+        try makeApp("Applications/Decoy.app", id: id)
+        try makeApp("Applications/Decoy Beta.app", id: id + ".beta")
+        let found = AppUninstaller.scanInstalledApps(appDirs: [apps], home: home)
+        func files(_ bundleId: String) -> Set<String> {
+            Set(found.first { $0.bundleId == bundleId }?.relatedFiles.map { $0.url.lastPathComponent } ?? [])
+        }
+        XCTAssertEqual(files(id), [id, id + ".plist"])
+        XCTAssertEqual(files(id + ".beta"), [id + ".beta", id + ".beta.plist"])
+    }
+
     func testCopiesInTheTrashDoNotCount() throws {
         try makeApp("home/.Trash/DecoyZed.app", id: id)
         try makeApp("Elsewhere/DecoyZed.app", id: id)
