@@ -111,6 +111,7 @@ struct OverviewView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
+                    .disabled(vm.isCleaning || vm.isUninstalling)
                 } else {
                     Text("You can safely free")
                         .font(.callout)
@@ -132,10 +133,11 @@ struct OverviewView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.large)
-                        .disabled(vm.safeReclaimableBytes == 0)
+                        .disabled(vm.safeReclaimableBytes == 0 || vm.isCleaning)
 
                         Button("Scan Again") { vm.runFullScan() }
                             .controlSize(.large)
+                            .disabled(vm.isCleaning || vm.isUninstalling)
                     }
                     if let date = vm.lastScanDate {
                         Text("Last scanned \(date, style: .relative) ago")

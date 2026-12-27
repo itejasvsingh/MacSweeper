@@ -7,6 +7,8 @@ struct SettingsSheetView: View {
     @Binding var weeklyReminderEnabled: Bool
     @Binding var launchAtLogin: Bool
     @Binding var appearanceMode: AppAppearance
+    let hiddenItemCount: Int
+    let onResetHidden: () -> Void
     let onToggleSmartDelete: (Bool) -> Void
     let onToggleReminder: (Bool) -> Void
     let onToggleLogin: (Bool) -> Void
@@ -70,6 +72,12 @@ struct SettingsSheetView: View {
                     onCheckUpdates()
                 }
                 .buttonStyle(.bordered)
+
+                if hiddenItemCount > 0 {
+                    Button("Unhide All (\(hiddenItemCount))") { onResetHidden() }
+                        .buttonStyle(.bordered)
+                        .help("Bring back everything you chose to ignore in scans")
+                }
 
                 Spacer()
 

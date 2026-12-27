@@ -61,6 +61,22 @@ enum SidebarTab: String, CaseIterable, Identifiable {
         }
     }
 
+    /// Tabs filled by the main scan. Overview has its own scan button and the rest scan themselves.
+    var usesMainScan: Bool {
+        switch self {
+        case .systemData, .largeFiles, .docker, .homebrew, .startup, .uninstaller, .orphans: return true
+        case .overview, .browser, .duplicates, .spaceLens, .processes, .systemCheck, .history: return false
+        }
+    }
+
+    /// Tabs where freeing disk space is the point. Overview shows disk space its own way.
+    var showsDiskBar: Bool {
+        switch self {
+        case .systemData, .largeFiles, .uninstaller, .orphans: return true
+        default: return false
+        }
+    }
+
     /// Only shown when "Show Advanced Tools" is on in Settings.
     var isAdvanced: Bool {
         self == .spaceLens || self == .processes || self == .systemCheck
@@ -881,11 +897,12 @@ struct ContentView: View {
     @State private var showEmptyTrashConfirm = false
     @State private var appToUninstall: InstalledApp?
     @State private var startupToRemove: StartupItem?
+    @State private var brewToUninstall: BrewPackage?
+    @State private var showMoreWays = false
     @AppStorage("hasSeenWelcomeGuide") private var hasSeenWelcomeGuide = false
     @State private var showWelcomeGuide = false
     @AppStorage("showAdvancedTools") private var showAdvancedTools = false
     @State private var showSettingsSheet = false
-    @AppStorage("seenTabHelpKeys") private var seenTabHelpKeys = ""
     @State private var activeTabHelp: TabHelpInfo?
     @State private var showSelfUninstallConfirm = false
     @State private var showCleanAllSafeConfirm = false
@@ -934,67 +951,6 @@ struct ContentView: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-
-                    Button {
-                        vm.checkForUpdates()
-                    } label: {
-                        HStack {
-                            Image(systemName: "arrow.down.circle")
-                            Text(vm.isCheckingUpdates ? "Checking..." : "Check for Updates")
-                            Spacer()
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(vm.isCheckingUpdates)
-
-                    if !vm.ignoredKeys.isEmpty {
-                        Button("Reset Ignored (\(vm.ignoredKeys.count))") {
-                            vm.resetIgnoredItems()
-                        }
-                        .buttonStyle(.link)
-                        .font(.caption)
-                    }
-
-                    Toggle("SmartDelete", isOn: Binding(
-                        get: { vm.smartDeleteEnabled },
-                        set: { vm.setSmartDeleteEnabled($0) }
-                    ))
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .font(.caption)
-
-                    Toggle("Weekly Reminder", isOn: Binding(
-                        get: { vm.weeklyReminderEnabled },
-                        set: { vm.setWeeklyReminder($0) }
-                    ))
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .font(.caption)
-
-                    Toggle("Launch at Login", isOn: Binding(
-                        get: { vm.launchAtLogin },
-                        set: { vm.setLaunchAtLogin($0) }
-                    ))
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .font(.caption)
-
-                    Divider()
-                        .padding(.vertical, 2)
-
-                    Button(role: .destructive) {
-                        showSelfUninstallConfirm = true
-                    } label: {
-                        HStack {
-                            Image(systemName: "trash")
-                            Text("Uninstall MacSweeper")
-                            Spacer()
-                        }
-                    }
-                    .buttonStyle(.borderless)
-                    .foregroundColor(.red)
-                    .font(.caption)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
@@ -1069,6 +1025,8 @@ struct ContentView: View {
                 weeklyReminderEnabled: $vm.weeklyReminderEnabled,
                 launchAtLogin: $vm.launchAtLogin,
                 appearanceMode: $vm.appearanceMode,
+                hiddenItemCount: vm.ignoredKeys.count,
+                onResetHidden: { vm.resetIgnoredItems() },
                 onToggleSmartDelete: { vm.setSmartDeleteEnabled($0) },
                 onToggleReminder: { vm.setWeeklyReminder($0) },
                 onToggleLogin: { vm.setLaunchAtLogin($0) },
@@ -1114,6 +1072,15 @@ struct ContentView: View {
                 secondaryButton: .cancel()
             )
         }
+        .alert("Uninstall \(brewToUninstall?.name ?? "")?", isPresented: Binding(
+            get: { brewToUninstall != nil },
+            set: { if !$0 { brewToUninstall = nil } }
+        ), presenting: brewToUninstall) { pkg in
+            Button("Cancel", role: .cancel) {}
+            Button("Uninstall", role: .destructive) { vm.uninstallBrewPackage(pkg) }
+        } message: { _ in
+            Text("Homebrew removes it right away. It doesn't go to the Trash, so Cleaning History can't undo it. You can reinstall it with Homebrew.")
+        }
         .alert("Clean All Safe Items?", isPresented: $showCleanAllSafeConfirm) {
             Button("Cancel", role: .cancel) {}
             Button("Move to Trash", role: .destructive) {
@@ -1136,14 +1103,6 @@ struct ContentView: View {
         } message: {
             Text("Files will be moved to your macOS Trash so you can recover them if needed."
                  + (selectedTab == .systemData ? warningSuffix : ""))
-        }
-        .onChange(of: selectedTab) { newTab in
-            let key = newTab.rawValue
-            let seen = Set(seenTabHelpKeys.split(separator: "|").map(String.init))
-            if !seen.contains(key) {
-                seenTabHelpKeys = (seen.union([key])).joined(separator: "|")
-                activeTabHelp = TabHelpInfo.info(for: key)
-            }
         }
         .alert(activeTabHelp?.title ?? "", isPresented: Binding(
             get: { activeTabHelp != nil },
@@ -1232,36 +1191,29 @@ struct ContentView: View {
                     .buttonStyle(.bordered)
                 }
 
-                if selectedTab == .systemData {
+                if selectedTab.usesMainScan {
                     Button {
-                        confirmClean(vm.safeTargets, show: $showCleanAllSafeConfirm)
+                        vm.runFullScan()
                     } label: {
-                        Label("Clean All Safe", systemImage: "sparkles")
+                        if vm.isScanning {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Label("Scan Mac", systemImage: "arrow.clockwise")
+                        }
                     }
                     .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .disabled(vm.safeReclaimableBytes == 0 || vm.isScanning || vm.isCleaning)
+                    .disabled(vm.isScanning || vm.isCleaning || vm.isUninstalling)
                 }
-
-                    Button {
-                    vm.runFullScan()
-                } label: {
-                    if vm.isScanning {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Label("Scan Mac", systemImage: "arrow.clockwise")
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(vm.isScanning || vm.isCleaning || vm.isUninstalling)
             }
 
-            DiskUsageBar(
-                total: vm.totalDisk,
-                used: vm.usedDisk,
-                reclaimable: vm.totalReclaimableBytes,
-                available: vm.availableDisk
-            )
+            if selectedTab.showsDiskBar {
+                DiskUsageBar(
+                    total: vm.totalDisk,
+                    used: vm.usedDisk,
+                    reclaimable: vm.totalReclaimableBytes,
+                    available: vm.availableDisk
+                )
+            }
         }
         .padding()
     }
@@ -1324,65 +1276,67 @@ struct ContentView: View {
                     }
                 }
 
-                Section("How to Decrease System Data") {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Time Machine Local Snapshots: \(vm.localSnapshotCount)")
+                Section {
+                    DisclosureGroup("More ways to free space", isExpanded: $showMoreWays) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Time Machine Local Snapshots: \(vm.localSnapshotCount)")
+                                    .font(.headline)
+                                Text(vm.localSnapshotCount > 0
+                                     ? "Local APFS snapshots count toward System Data. Thinning them safely frees hidden space."
+                                     : "No local Time Machine snapshots detected.")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer()
+                            if vm.localSnapshotCount > 0 {
+                                Button(vm.isThinningSnapshots ? "Thinning..." : "Thin Snapshots") {
+                                    vm.thinSnapshots()
+                                }
+                                .buttonStyle(.bordered)
+                                .disabled(vm.isThinningSnapshots)
+                            }
+                        }
+                        .padding(.vertical, 4)
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Other Ways to Shrink System Data")
                                 .font(.headline)
-                            Text(vm.localSnapshotCount > 0
-                                 ? "Local APFS snapshots count toward System Data. Thinning them safely frees hidden space."
-                                 : "No local Time Machine snapshots detected.")
+                            Text("• Empty your macOS Trash after cleaning — moved files still occupy space until Trash is emptied.\n• Restart your Mac occasionally to clear macOS swap and temporary system caches.\n• Review the largest hidden ~/Library folders below and delete leftovers from apps you no longer use.")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
-                        Spacer()
-                        if vm.localSnapshotCount > 0 {
-                            Button(vm.isThinningSnapshots ? "Thinning..." : "Thin Snapshots") {
-                                vm.thinSnapshots()
-                            }
-                            .buttonStyle(.bordered)
-                            .disabled(vm.isThinningSnapshots)
-                        }
-                    }
-                    .padding(.vertical, 4)
+                        .padding(.vertical, 4)
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Other Ways to Shrink System Data")
-                            .font(.headline)
-                        Text("• Empty your macOS Trash after cleaning — moved files still occupy space until Trash is emptied.\n• Restart your Mac occasionally to clear macOS swap and temporary system caches.\n• Review the largest hidden ~/Library folders below and delete leftovers from apps you no longer use.")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                    .padding(.vertical, 4)
-                }
-
-                if !vm.topSystemHogs.isEmpty {
-                    Section("Largest Hidden ~/Library Folders (>200 MB)") {
-                        ForEach(vm.topSystemHogs) { hog in
-                            HStack(alignment: .top, spacing: 12) {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    HStack(spacing: 6) {
-                                        Text(hog.name).font(.headline)
-                                        Text(hog.location)
-                                            .font(.caption2)
+                        if !vm.topSystemHogs.isEmpty {
+                            Text("Largest Hidden ~/Library Folders (>200 MB)")
+                                .font(.headline)
+                            ForEach(vm.topSystemHogs) { hog in
+                                HStack(alignment: .top, spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 6) {
+                                            Text(hog.name).font(.headline)
+                                            Text(hog.location)
+                                                .font(.caption2)
+                                                .foregroundColor(.secondary)
+                                        }
+                                        Text(hog.advice)
+                                            .font(.caption)
                                             .foregroundColor(.secondary)
                                     }
-                                    Text(hog.advice)
+                                    Spacer()
+                                    VStack(alignment: .trailing, spacing: 4) {
+                                        Text(formatBytes(hog.sizeBytes))
+                                            .font(.system(.body, design: .monospaced).bold())
+                                        Button("Reveal") {
+                                            NSWorkspace.shared.activateFileViewerSelecting([hog.url])
+                                        }
+                                        .buttonStyle(.link)
                                         .font(.caption)
-                                        .foregroundColor(.secondary)
-                                }
-                                Spacer()
-                                VStack(alignment: .trailing, spacing: 4) {
-                                    Text(formatBytes(hog.sizeBytes))
-                                        .font(.system(.body, design: .monospaced).bold())
-                                    Button("Reveal") {
-                                        NSWorkspace.shared.activateFileViewerSelecting([hog.url])
                                     }
-                                    .buttonStyle(.link)
-                                    .font(.caption)
                                 }
+                                .padding(.vertical, 3)
                             }
-                            .padding(.vertical, 3)
                         }
                     }
                 }
@@ -1486,7 +1440,7 @@ struct ContentView: View {
                         .cornerRadius(4)
                     Spacer()
                     Button("Uninstall") {
-                        vm.uninstallBrewPackage(pkg)
+                        brewToUninstall = pkg
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
