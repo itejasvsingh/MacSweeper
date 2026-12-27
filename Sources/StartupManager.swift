@@ -71,13 +71,13 @@ final class StartupManager {
             var pre: [String] = []
             if item.scope == "System Daemon" {
                 // Needs root, so it runs inside the same admin prompt as the move.
-                pre.append("/bin/launchctl bootout system \(AppUninstaller.shellEscape(item.url.path))")
+                pre.append("/bin/launchctl bootout system \(AdminMover.quote(item.url.path))")
             } else {
                 bootout(item)
             }
-            let res = AppUninstaller.removeSystemWideItems(urls: [item.url], preCommands: pre)
-            if let err = res.error { return err }
+            let res = AdminMover.moveToTrash(urls: [item.url], preCommands: pre)
             HistoryManager.shared.add(title: "Removed startup item \(item.name)", bytes: res.freed, items: res.moved)
+            if let err = res.error { return err }
             return "Stopped \(item.name) and moved it to Trash."
         } else {
             bootout(item)

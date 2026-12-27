@@ -3,6 +3,7 @@ import Foundation
 struct SmartDeletePrompt: Identifiable {
     let id = UUID()
     let appName: String
+    let bundleId: String
     let relatedFiles: [RelatedFile]
 
     var totalSize: Int64 {
@@ -16,9 +17,12 @@ final class TrashWatcher {
     private var knownTrashedApps: Set<String> = []
     private let queue = DispatchQueue(label: "com.local.macsweeper.trashWatcher", qos: .utility)
     private let trashURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash")
+    /// Updaters can trash the old version before the new one is in place, so wait a little.
+    private let delay: TimeInterval
     private let onAppTrashed: (SmartDeletePrompt) -> Void
 
-    init(onAppTrashed: @escaping (SmartDeletePrompt) -> Void) {
+    init(delay: TimeInterval = 3, onAppTrashed: @escaping (SmartDeletePrompt) -> Void) {
+        self.delay = delay
         self.onAppTrashed = onAppTrashed
         self.knownTrashedApps = currentTrashedAppNames()
     }
@@ -86,11 +90,25 @@ final class TrashWatcher {
             let bundleId = Bundle(url: appURL)?.bundleIdentifier ?? ""
             if bundleId.hasPrefix("com.apple.") { continue }
 
-            let leftovers = AppUninstaller.findRelatedFiles(appName: appName, bundleId: bundleId)
-            if !leftovers.isEmpty {
-                let prompt = SmartDeletePrompt(appName: appName, relatedFiles: leftovers)
-                onAppTrashed(prompt)
+            queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, self.source != nil, FileManager.default.fileExists(atPath: appURL.path) else { return }
+                if let prompt = Self.prompt(appName: appName, bundleId: bundleId) { self.onAppTrashed(prompt) }
             }
         }
+    }
+
+    /// Nil when there is nothing to clean, or the app is still installed somewhere.
+    static func prompt(
+        appName: String,
+        bundleId: String,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        appDirs: [URL] = AppUninstaller.defaultAppDirs
+    ) -> SmartDeletePrompt? {
+        guard AppUninstaller.installedCopy(appName: appName, bundleId: bundleId, appDirs: appDirs) == nil else { return nil }
+        let leftovers = AppUninstaller.excludingOtherApps(
+            AppUninstaller.findRelatedFiles(appName: appName, bundleId: bundleId, home: home),
+            bundleId: bundleId, installedIds: AppUninstaller.installedApps(in: appDirs).map { $0.bundleId }
+        )
+        return leftovers.isEmpty ? nil : SmartDeletePrompt(appName: appName, bundleId: bundleId, relatedFiles: leftovers)
     }
 }

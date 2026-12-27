@@ -212,11 +212,15 @@ final class SweeperViewModel: ObservableObject {
     func restore(_ row: HistoryRow) {
         statusMessage = "Restoring \(row.record.title)..."
         let id = row.record.id
+        let startupItem = row.record.items.contains {
+            $0.original.contains("/LaunchAgents/") || $0.original.contains("/LaunchDaemons/")
+        }
         Task.detached(priority: .userInitiated) {
             let result = HistoryManager.shared.restore(id)
             await MainActor.run {
                 if result.failed.isEmpty {
                     self.statusMessage = "Restored \(result.restored) item(s) to their original location."
+                        + (startupItem ? " Startup items run again after you restart." : "")
                 } else {
                     self.statusMessage = "Restored \(result.restored) item(s). Couldn't restore \(result.failed.count): \(result.failed.prefix(3).joined(separator: "; "))"
                 }
@@ -311,12 +315,19 @@ final class SweeperViewModel: ObservableObject {
 
         statusMessage = "SmartDelete cleaning leftovers for \(prompt.appName)..."
         Task.detached(priority: .userInitiated) {
+            // The prompt may have been open for a while; an update could have finished since.
+            if AppUninstaller.installedCopy(appName: prompt.appName, bundleId: prompt.bundleId) != nil {
+                await MainActor.run {
+                    self.statusMessage = "\(prompt.appName) is still installed, so its files were left alone."
+                }
+                return
+            }
             let userResult = FileScanner.trashUserLeftovers(urls: userURLs)
             var totalFreed = userResult.freed
             var errors = userResult.errors
             var allMoved = userResult.moved
             if !systemURLs.isEmpty {
-                let sysResult = AppUninstaller.removeSystemWideItems(urls: systemURLs)
+                let sysResult = AdminMover.moveToTrash(urls: systemURLs)
                 totalFreed += sysResult.freed
                 allMoved += sysResult.moved
                 if let err = sysResult.error { errors.append(err) }
@@ -813,7 +824,7 @@ func toggleSelectAllSafe() {
                 var moved = userResult.moved
                 var errors = userResult.errors
                 if !systemURLs.isEmpty {
-                    let sysResult = AppUninstaller.removeSystemWideItems(urls: systemURLs)
+                    let sysResult = AdminMover.moveToTrash(urls: systemURLs)
                     freed += sysResult.freed
                     moved += sysResult.moved
                     if let err = sysResult.error { errors.append(err) }
